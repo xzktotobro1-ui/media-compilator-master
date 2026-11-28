@@ -102,16 +102,20 @@ pub struct GpuInfo {
     pub encoder: String,
 }
 
+fn parse_u32_flex(s: Option<&String>) -> Option<u32> {
+    s.and_then(|v| v.trim().parse::<f64>().ok().map(|n| n.round() as u32))
+}
+
 fn query_gpu() -> GpuInfo {
     match nvidia_query(
         "name,temperature.gpu,utilization.gpu,memory.used,memory.total",
     ) {
         Some(parts) => GpuInfo {
             name: parts.first().cloned().filter(|s| !s.is_empty()).unwrap_or_else(|| "N/A".into()),
-            temperature_c: parts.get(1).and_then(|s| s.parse().ok()),
-            utilization_gpu: parts.get(2).and_then(|s| s.parse().ok()),
-            memory_used_mb: parts.get(3).and_then(|s| s.parse().ok()),
-            memory_total_mb: parts.get(4).and_then(|s| s.parse().ok()),
+            temperature_c: parse_u32_flex(parts.get(1)),
+            utilization_gpu: parse_u32_flex(parts.get(2)),
+            memory_used_mb: parse_u32_flex(parts.get(3)),
+            memory_total_mb: parse_u32_flex(parts.get(4)),
             encoder: "проверяется через ffmpeg -encoders".into(),
         },
         None => GpuInfo {

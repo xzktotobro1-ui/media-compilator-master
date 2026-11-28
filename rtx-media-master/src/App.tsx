@@ -576,23 +576,26 @@ export default function App() {
         </nav>
 
         <div className="flex shrink-0 items-center gap-3">
-          <div className="hidden min-w-0 max-w-[190px] items-center gap-2 truncate rounded-xl border border-white/[0.06] bg-white/[0.03] px-3 py-1.5 xl:flex">
-            <Gauge size={14} className="shrink-0 text-emerald-400" />
-            <span className="max-w-[120px] shrink truncate text-[11px] text-zinc-300">{gpu?.name ?? "N/A"}</span>
+          <div
+            title={`${gpu?.name ?? "N/A"} · ${gpu?.temperature_c ?? "N/A"}°C · ${gpu?.utilization_gpu ?? "N/A"}% · ${gpu?.memory_used_mb ?? "N/A"}/${gpu?.memory_total_mb ?? "N/A"} MB`}
+            className="hidden min-w-0 max-w-[190px] items-center gap-1.5 truncate rounded-xl border border-white/[0.06] bg-white/[0.03] px-2 py-1.5 xl:flex"
+          >
+            <Gauge size={13} className="shrink-0 text-emerald-400" />
+            <span className="min-w-0 truncate text-[11px] text-zinc-300">
+              {gpu?.name ? gpu.name.replace(/^NVIDIA\s+GeForce\s+/i, "") : "N/A"}
+            </span>
             <span className="h-3 w-px shrink-0 bg-white/10" />
             <span className="tabular shrink-0 font-mono text-[11px] text-zinc-400">{gpu?.temperature_c ?? "N/A"}°C</span>
             <span className="tabular shrink-0 font-mono text-[11px] text-zinc-400">{gpu?.utilization_gpu ?? "N/A"}%</span>
-            <span className="tabular shrink-0 font-mono text-[11px] text-zinc-400">
-              {gpu?.memory_used_mb ?? "N/A"}/{gpu?.memory_total_mb ?? "N/A"} MB
-            </span>
+            <span className="tabular shrink-0 font-mono text-[11px] text-zinc-400">{gpu?.memory_used_mb ?? "N/A"}M</span>
           </div>
           <Button variant="ghost" size="icon" title="Открыть выходную папку" onClick={openOutput}>
             <FolderOpen size={16} />
           </Button>
-          <div className="flex shrink-0 items-center gap-0.5" data-tauri-drag-region>
-            <button onClick={() => win.minimize()} className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-500 hover:bg-white/10 hover:text-white"><Minus size={14} /></button>
-            <button onClick={() => win.toggleMaximize()} className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-500 hover:bg-white/10 hover:text-white"><Maximize2 size={13} /></button>
-            <button onClick={() => win.close()} className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-500 hover:bg-red-500/20 hover:text-red-300"><X size={15} /></button>
+          <div className="flex shrink-0 items-center gap-0.5">
+            <button type="button" aria-label="Свернуть" onClick={() => void win.minimize()} className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-zinc-400 hover:bg-white/10 hover:text-white"><Minus size={14} /></button>
+            <button type="button" aria-label="Развернуть" onClick={() => void win.toggleMaximize()} className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-zinc-400 hover:bg-white/10 hover:text-white"><Maximize2 size={13} /></button>
+            <button type="button" aria-label="Закрыть" onClick={() => void win.close()} className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-zinc-400 hover:bg-red-500/20 hover:text-red-300"><X size={15} /></button>
           </div>
         </div>
       </header>
