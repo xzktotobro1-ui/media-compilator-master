@@ -1,6 +1,7 @@
 use notify::{Config, RecommendedWatcher, RecursiveMode, Watcher};
 use serde::Serialize;
 use serde_json::Value;
+use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
@@ -90,6 +91,65 @@ fn nvidia_query(fields: &str) -> Option<Vec<String>> {
         .lines()
         .next()
         .map(|line| line.split(',').map(|s| s.trim().to_string()).collect())
+}
+
+/// Быстрый реальный тест аппаратного энкодера: кодирует 1 кадр 256×256 в null.
+/// Возвращает true, только если ffmpeg успешно завершил прогон (видеокарта поддерживает энкодер).
+fn encoder_works(encoder: &str) -> bool {
+    hidden_command(tool_path("ffmpeg"))
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=black:s=256x256:d=0.1",
+            "-c:v",
+            encoder,
+            "-f",
+            "null",
+            "-",
+        ])
+        .current_dir(bin_dir())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+/// Для запрошенного кодека возвращает реальный энкодер, который будет передан в rtx_engine.
+/// Если av1 запрошен, а av1_nvenc не поддерживается GPU — возвращает libsvtav1.
+fn resolve_codec(codec: &str) -> String {
+    match codec {
+        "av1" => {
+            if encoder_works("av1_nvenc") {
+                "av1_nvenc".to_string()
+            } else if encoder_works("libsvtav1") {
+                "libsvtav1".to_string()
+            } else {
+                "av1".to_string() // честная отметка, движок сам решит
+            }
+        }
+        "hevc" => {
+            if encoder_works("hevc_nvenc") {
+                "hevc_nvenc".to_string()
+            } else if encoder_works("libx265") {
+                "libx265".to_string()
+            } else {
+                "hevc".to_string()
+            }
+        }
+        "h264" => {
+            if encoder_works("h264_nvenc") {
+                "h264_nvenc".to_string()
+            } else if encoder_works("libx264") {
+                "libx264".to_string()
+            } else {
+                "h264".to_string()
+            }
+        }
+        other => other.to_string(),
+    }
 }
 
 #[derive(Serialize, Clone)]
@@ -367,6 +427,134 @@ async fn check_components() -> Vec<ComponentStatus> {
     task::spawn_blocking(check_components_sync)
         .await
         .unwrap_or_default()
+}
+
+#[derive(Serialize, Clone)]
+pub struct CodecInfo {
+    pub name: String,
+    pub available: bool,
+    pub hardware: bool,
+    pub note: String,
+}
+
+fn encoder_list() -> Vec<String> {
+    let output = match hidden_command(tool_path("ffmpeg"))
+        .arg("-encoders")
+        .current_dir(bin_dir())
+        .output()
+    {
+        Ok(o) => String::from_utf8_lossy(&o.stdout).into_owned(),
+        Err(_) => return Vec::new(),
+    };
+    output
+        .lines()
+        .filter_map(|line| {
+            let parts: Vec<&str> = line.split_whitespace().collect();
+            if parts.len() >= 2 {
+                Some(parts[1].to_string())
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+#[tauri::command]
+async fn ffmpeg_codec_matrix() -> Result<Vec<CodecInfo>, String> {
+    task::spawn_blocking(|| {
+        let encoders = encoder_list();
+        let has = |name: &str| encoders.iter().any(|e| e == name);
+
+        let mut results: HashMap<String, bool> = HashMap::new();
+        for enc in ["av1_nvenc", "hevc_nvenc", "h264_nvenc"] {
+            if has(enc) {
+                results.insert(enc.to_string(), encoder_works(enc));
+            }
+        }
+
+        let mut matrix: Vec<CodecInfo> = Vec::new();
+
+        // AV1
+        let av1_hw = *results.get("av1_nvenc").unwrap_or(&false);
+        if av1_hw {
+            matrix.push(CodecInfo {
+                name: "av1_nvenc".into(),
+                available: true,
+                hardware: true,
+                note: "RTX аппаратный".into(),
+            });
+        } else {
+            matrix.push(CodecInfo {
+                name: "av1_nvenc".into(),
+                available: false,
+                hardware: true,
+                note: "Не поддерживается GPU".into(),
+            });
+            if has("libsvtav1") {
+                matrix.push(CodecInfo {
+                    name: "libsvtav1".into(),
+                    available: true,
+                    hardware: false,
+                    note: "Программный (AV1 fallback)".into(),
+                });
+            }
+        }
+
+        // HEVC
+        if *results.get("hevc_nvenc").unwrap_or(&false) {
+            matrix.push(CodecInfo {
+                name: "hevc_nvenc".into(),
+                available: true,
+                hardware: true,
+                note: "RTX аппаратный".into(),
+            });
+        }
+        if has("libx265") {
+            matrix.push(CodecInfo {
+                name: "libx265".into(),
+                available: true,
+                hardware: false,
+                note: "Программный".into(),
+            });
+        }
+
+        // H.264
+        if *results.get("h264_nvenc").unwrap_or(&false) {
+            matrix.push(CodecInfo {
+                name: "h264_nvenc".into(),
+                available: true,
+                hardware: true,
+                note: "RTX аппаратный".into(),
+            });
+        }
+        if has("libx264") {
+            matrix.push(CodecInfo {
+                name: "libx264".into(),
+                available: true,
+                hardware: false,
+                note: "Программный".into(),
+            });
+        }
+
+        // VVC
+        if has("libvvc") {
+            matrix.push(CodecInfo {
+                name: "libvvc".into(),
+                available: true,
+                hardware: false,
+                note: "Программный (VVC)".into(),
+            });
+        }
+
+        Ok(matrix)
+    })
+    .await
+    .unwrap_or_else(|e| Err(e.to_string()))
+}
+
+#[tauri::command]
+async fn resolve_codec_cmd(codec: String) -> Result<String, String> {
+    Ok(resolve_codec(&codec))
 }
 
 #[derive(Serialize, Clone)]
@@ -679,6 +867,8 @@ pub fn run() {
             start_video_server,
             watch_folder,
             ffmpeg_encoders,
+            ffmpeg_codec_matrix,
+            resolve_codec_cmd,
             check_components,
             system_info,
             run_engine,
