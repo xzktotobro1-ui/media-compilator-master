@@ -576,7 +576,7 @@ export default function App() {
         </nav>
 
         <div className="flex shrink-0 items-center gap-3">
-          <div className="hidden min-w-0 max-w-[220px] items-center gap-2 truncate rounded-xl border border-white/[0.06] bg-white/[0.03] px-3 py-1.5 xl:flex">
+          <div className="hidden min-w-0 max-w-[210px] items-center gap-2 truncate rounded-xl border border-white/[0.06] bg-white/[0.03] px-3 py-1.5 xl:flex">
             <Gauge size={14} className="shrink-0 text-emerald-400" />
             <span className="max-w-[120px] shrink truncate text-[11px] text-zinc-300">{gpu?.name ?? "N/A"}</span>
             <span className="h-3 w-px shrink-0 bg-white/10" />
@@ -589,7 +589,7 @@ export default function App() {
           <Button variant="ghost" size="icon" title="Открыть выходную папку" onClick={openOutput}>
             <FolderOpen size={16} />
           </Button>
-          <div className="flex items-center gap-0.5" data-tauri-drag-region>
+          <div className="flex shrink-0 items-center gap-0.5" data-tauri-drag-region>
             <button onClick={() => win.minimize()} className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-500 hover:bg-white/10 hover:text-white"><Minus size={14} /></button>
             <button onClick={() => win.toggleMaximize()} className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-500 hover:bg-white/10 hover:text-white"><Maximize2 size={13} /></button>
             <button onClick={() => win.close()} className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-500 hover:bg-red-500/20 hover:text-red-300"><X size={15} /></button>

@@ -1,15 +1,96 @@
 use notify::{Config, RecommendedWatcher, RecursiveMode, Watcher};
 use serde::Serialize;
 use serde_json::Value;
+use std::ffi::OsStr;
 use std::fs::File;
-use std::io::{BufReader, Read, Seek, SeekFrom, Write};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::net::TcpListener;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::thread;
-use tauri::{AppHandle, Emitter, Manager};
-use tauri_plugin_shell::process::CommandEvent;
-use tauri_plugin_shell::ShellExt;
+use sysinfo::System;
+use tauri::{AppHandle, Emitter};
+use tokio::task;
+
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// Каждая внешняя команда на Windows создаётся без консольного окна.
+fn hidden_command<S: AsRef<OsStr>>(program: S) -> Command {
+    let mut cmd = Command::new(program);
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    cmd
+}
+
+/// Каталог исполняемого файла — единственный источник путей к sidecar-бинарникам.
+fn app_dir() -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf))
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+fn first_existing(candidates: &[PathBuf]) -> Option<PathBuf> {
+    candidates.iter().find(|p| p.exists()).cloned()
+}
+
+fn tool_path(name: &str) -> PathBuf {
+    let root = app_dir();
+    first_existing(&[
+        root.join("bin").join(format!("{name}.exe")),
+        root.join(format!("{name}.exe")),
+        root.join(format!("{name}-x86_64-pc-windows-msvc.exe")),
+    ])
+    .unwrap_or_else(|| PathBuf::from(format!("{name}.exe")))
+}
+
+fn engine_path() -> PathBuf {
+    let root = app_dir();
+    first_existing(&[
+        root.join("engine").join("rtx_engine.exe"),
+        root.join("rtx_engine-x86_64-pc-windows-msvc.exe"),
+        root.join("rtx_engine.exe"),
+    ])
+    .unwrap_or_else(|| root.join("engine").join("rtx_engine.exe"))
+}
+
+fn bin_dir() -> PathBuf {
+    let dir = app_dir().join("bin");
+    if dir.exists() {
+        dir
+    } else {
+        app_dir()
+    }
+}
+
+fn nvidia_smi_path() -> PathBuf {
+    let system32 = PathBuf::from(r"C:\Windows\System32\nvidia-smi.exe");
+    if system32.exists() {
+        system32
+    } else {
+        PathBuf::from("nvidia-smi")
+    }
+}
+
+fn nvidia_query(fields: &str) -> Option<Vec<String>> {
+    let output = hidden_command(nvidia_smi_path())
+        .arg(format!("--query-gpu={fields}"))
+        .arg("--format=csv,noheader,nounits")
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .next()
+        .map(|line| line.split(',').map(|s| s.trim().to_string()).collect())
+}
 
 #[derive(Serialize, Clone)]
 pub struct GpuInfo {
@@ -21,64 +102,71 @@ pub struct GpuInfo {
     pub encoder: String,
 }
 
-#[tauri::command]
-fn get_gpu_info() -> GpuInfo {
-    let output = std::process::Command::new("nvidia-smi")
-        .args([
-            "--query-gpu=name,temperature.gpu,utilization.gpu,memory.used,memory.total",
-            "--format=csv,noheader,nounits",
-        ])
-        .output();
-
-    match output {
-        Ok(o) if o.status.success() => {
-            let text = String::from_utf8_lossy(&o.stdout);
-            let line = text.lines().next().unwrap_or("");
-            let parts: Vec<&str> = line.split(',').map(|s| s.trim()).collect();
-            GpuInfo {
-                name: parts.get(0).unwrap_or(&"N/A").to_string(),
-                temperature_c: parts.get(1).and_then(|s| s.parse::<u32>().ok()),
-                utilization_gpu: parts.get(2).and_then(|s| s.parse::<u32>().ok()),
-                memory_used_mb: parts.get(3).and_then(|s| s.parse::<u32>().ok()),
-                memory_total_mb: parts.get(4).and_then(|s| s.parse::<u32>().ok()),
-                encoder: "check via ffmpeg -encoders".to_string(),
-            }
-        }
-        _ => GpuInfo {
-            name: "N/A".to_string(),
+fn query_gpu() -> GpuInfo {
+    match nvidia_query(
+        "name,temperature.gpu,utilization.gpu,memory.used,memory.total",
+    ) {
+        Some(parts) => GpuInfo {
+            name: parts.first().cloned().filter(|s| !s.is_empty()).unwrap_or_else(|| "N/A".into()),
+            temperature_c: parts.get(1).and_then(|s| s.parse().ok()),
+            utilization_gpu: parts.get(2).and_then(|s| s.parse().ok()),
+            memory_used_mb: parts.get(3).and_then(|s| s.parse().ok()),
+            memory_total_mb: parts.get(4).and_then(|s| s.parse().ok()),
+            encoder: "проверяется через ffmpeg -encoders".into(),
+        },
+        None => GpuInfo {
+            name: "N/A".into(),
             temperature_c: None,
             utilization_gpu: None,
             memory_used_mb: None,
             memory_total_mb: None,
-            encoder: "N/A".to_string(),
+            encoder: "N/A".into(),
         },
     }
 }
 
 #[tauri::command]
-fn probe_media(path: String) -> Result<Value, String> {
-    let output = std::process::Command::new("ffprobe")
-        .args([
-            "-v",
-            "quiet",
-            "-print_format",
-            "json",
-            "-show_format",
-            "-show_streams",
-            &path,
-        ])
-        .output()
-        .map_err(|e| format!("ffprobe launch failed: {}", e))?;
+async fn get_gpu_info() -> GpuInfo {
+    task::spawn_blocking(query_gpu)
+        .await
+        .unwrap_or_else(|_| GpuInfo {
+            name: "N/A".into(),
+            temperature_c: None,
+            utilization_gpu: None,
+            memory_used_mb: None,
+            memory_total_mb: None,
+            encoder: "N/A".into(),
+        })
+}
 
-    if !output.status.success() {
-        return Err(format!(
-            "ffprobe failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        ));
-    }
+#[tauri::command]
+async fn probe_media(path: String) -> Result<Value, String> {
+    task::spawn_blocking(move || {
+        let output = hidden_command(tool_path("ffprobe"))
+            .args([
+                "-v",
+                "quiet",
+                "-print_format",
+                "json",
+                "-show_format",
+                "-show_streams",
+                &path,
+            ])
+            .current_dir(bin_dir())
+            .output()
+            .map_err(|e| format!("не удалось запустить ffprobe: {e}"))?;
 
-    serde_json::from_str(&String::from_utf8_lossy(&output.stdout))
-        .map_err(|e| format!("ffprobe JSON parse failed: {}", e))
+        if !output.status.success() {
+            return Err(format!(
+                "ffprobe завершился с ошибкой: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            ));
+        }
+        serde_json::from_str(&String::from_utf8_lossy(&output.stdout))
+            .map_err(|e| format!("не удалось разобрать JSON ffprobe: {e}"))
+    })
+    .await
+    .unwrap_or_else(|e| Err(e.to_string()))
 }
 
 #[tauri::command]
@@ -96,7 +184,7 @@ fn calculate_target_bitrate(duration_sec: f64, audio_bitrate_kbps: u32, target_s
 fn start_video_server(path: String) -> Result<String, String> {
     let file_path = PathBuf::from(&path);
     if !file_path.exists() {
-        return Err("file not found".to_string());
+        return Err("файл не найден".to_string());
     }
     let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
@@ -109,12 +197,11 @@ fn start_video_server(path: String) -> Result<String, String> {
                 let mut buf = [0u8; 4096];
                 let n = stream.read(&mut buf).unwrap_or(0);
                 let req = String::from_utf8_lossy(&buf[..n]);
-                // token check
                 if !req.contains(&format!("token={}", token_clone)) {
                     let _ = stream.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n");
                     continue;
                 }
-                // parse range
+
                 let mut range: Option<(u64, u64)> = None;
                 for line in req.lines() {
                     if line.to_lowercase().starts_with("range:") {
@@ -123,11 +210,7 @@ fn start_video_server(path: String) -> Result<String, String> {
                             let parts: Vec<&str> = r.split('-').collect();
                             if parts.len() == 2 {
                                 let start = parts[0].parse::<u64>().unwrap_or(0);
-                                let end = if parts[1].is_empty() {
-                                    None
-                                } else {
-                                    parts[1].parse::<u64>().ok()
-                                };
+                                let end = parts[1].parse::<u64>().ok();
                                 range = Some((start, end.unwrap_or(u64::MAX)));
                             }
                         }
@@ -135,31 +218,41 @@ fn start_video_server(path: String) -> Result<String, String> {
                 }
 
                 let file_size = std::fs::metadata(&path_clone).map(|m| m.len()).unwrap_or(0);
-                let mut f = File::open(&path_clone).unwrap();
+                let mut f = match File::open(&path_clone) {
+                    Ok(f) => f,
+                    Err(_) => continue,
+                };
+
                 if let Some((start, end_req)) = range {
+                    if start >= file_size {
+                        let _ = stream.write_all(
+                            b"HTTP/1.1 416 Range Not Satisfiable\r\nContent-Length: 0\r\n\r\n",
+                        );
+                        continue;
+                    }
                     let end = if end_req == u64::MAX || end_req >= file_size {
-                        file_size.saturating_sub(1)
+                        file_size - 1
                     } else {
                         end_req
                     };
                     let len = end - start + 1;
-                    f.seek(SeekFrom::Start(start)).ok();
-                    let mut reader = BufReader::new(f.take(len));
-                    let mut body = Vec::with_capacity(len as usize);
-                    reader.read_to_end(&mut body).ok();
+                    if f.seek(SeekFrom::Start(start)).is_err() {
+                        continue;
+                    }
+                    let mut body = Vec::with_capacity(len.min(64 * 1024 * 1024) as usize);
+                    let _ = BufReader::new(f.take(len)).read_to_end(&mut body);
                     let header = format!(
                         "HTTP/1.1 206 Partial Content\r\nContent-Type: video/mp4\r\nContent-Range: bytes {}-{}/{}\r\nContent-Length: {}\r\nAccept-Ranges: bytes\r\n\r\n",
-                        start, end, file_size, len
+                        start, end, file_size, body.len()
                     );
                     let _ = stream.write_all(header.as_bytes());
                     let _ = stream.write_all(&body);
                 } else {
-                    f.seek(SeekFrom::Start(0)).ok();
                     let mut body = Vec::new();
-                    f.read_to_end(&mut body).ok();
+                    let _ = f.read_to_end(&mut body);
                     let header = format!(
                         "HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nContent-Length: {}\r\nAccept-Ranges: bytes\r\n\r\n",
-                        file_size
+                        body.len()
                     );
                     let _ = stream.write_all(header.as_bytes());
                     let _ = stream.write_all(&body);
@@ -173,21 +266,30 @@ fn start_video_server(path: String) -> Result<String, String> {
 
 fn rand_simple() -> u64 {
     use std::time::{SystemTime, UNIX_EPOCH};
-    SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos() as u64
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos() as u64
 }
 
 #[tauri::command]
-fn ffmpeg_encoders() -> Result<String, String> {
-    let output = std::process::Command::new("ffmpeg")
-        .args(["-encoders"])
-        .output()
-        .map_err(|e| format!("ffmpeg launch failed: {}", e))?;
-    Ok(String::from_utf8_lossy(&output.stdout).to_string()
-        + &String::from_utf8_lossy(&output.stderr))
+async fn ffmpeg_encoders() -> Result<String, String> {
+    task::spawn_blocking(|| {
+        let output = hidden_command(tool_path("ffmpeg"))
+            .arg("-encoders")
+            .current_dir(bin_dir())
+            .output()
+            .map_err(|e| format!("не удалось запустить ffmpeg: {e}"))?;
+        Ok(String::from_utf8_lossy(&output.stdout).to_string()
+            + &String::from_utf8_lossy(&output.stderr))
+    })
+    .await
+    .unwrap_or_else(|e| Err(e.to_string()))
 }
 
 static ACTIVE_PID: Mutex<Option<u32>> = Mutex::new(None);
 static TEMP_CLIP: Mutex<Option<PathBuf>> = Mutex::new(None);
+static BUSY: AtomicBool = AtomicBool::new(false);
 
 fn cleanup_temp_clip() {
     if let Some(path) = TEMP_CLIP.lock().unwrap().take() {
@@ -202,45 +304,65 @@ pub struct ComponentStatus {
     pub detail: String,
 }
 
-#[tauri::command]
-fn check_components(app: AppHandle) -> Vec<ComponentStatus> {
-    let exe_dir = app.path().resolve(".", tauri::path::BaseDirectory::Resource)
-        .unwrap_or_else(|_| PathBuf::from("."));
-    let candidates = [
-        ("rtx_engine", "rtx_engine-x86_64-pc-windows-msvc.exe"),
-        ("ffmpeg", "ffmpeg.exe"),
-        ("ffprobe", "ffprobe.exe"),
-        ("rife-ncnn-vulkan", "rife-ncnn-vulkan.exe"),
-    ];
+fn check_components_sync() -> Vec<ComponentStatus> {
+    let root = app_dir();
+    let bin = root.join("bin");
+    let engine = root.join("engine");
+    let models = root.join("models");
     let mut out = Vec::new();
-    for (name, file) in candidates {
-        let local = exe_dir.join("binaries").join(file);
-        let found = local.exists() || command_exists(name);
+
+    let entries = [
+        (
+            "rtx_engine",
+            vec![
+                engine.join("rtx_engine.exe"),
+                root.join("rtx_engine-x86_64-pc-windows-msvc.exe"),
+            ],
+        ),
+        (
+            "ffmpeg",
+            vec![
+                bin.join("ffmpeg.exe"),
+                root.join("ffmpeg-x86_64-pc-windows-msvc.exe"),
+            ],
+        ),
+        (
+            "ffprobe",
+            vec![
+                bin.join("ffprobe.exe"),
+                root.join("ffprobe-x86_64-pc-windows-msvc.exe"),
+            ],
+        ),
+        (
+            "rife-ncnn-vulkan",
+            vec![
+                bin.join("rife-ncnn-vulkan.exe"),
+                root.join("rife-ncnn-vulkan-x86_64-pc-windows-msvc.exe"),
+            ],
+        ),
+        ("vcomp140.dll", vec![bin.join("vcomp140.dll"), root.join("vcomp140.dll")]),
+        ("_internal", vec![engine.join("_internal"), root.join("_internal")]),
+        ("rife-v4.6", vec![models.join("rife-v4.6"), root.join("models").join("rife-v4.6")]),
+    ];
+
+    for (name, candidates) in entries {
+        let found = first_existing(&candidates);
         out.push(ComponentStatus {
             name: name.to_string(),
-            available: found,
-            detail: if found {
-                if local.exists() { local.to_string_lossy().to_string() } else { "PATH".to_string() }
-            } else {
-                "не найден".to_string()
-            },
+            available: found.is_some(),
+            detail: found
+                .map(|p| p.to_string_lossy().to_string())
+                .unwrap_or_else(|| "не найден".to_string()),
         });
     }
-    let model = exe_dir.join("resources").join("rife-v4.6");
-    out.push(ComponentStatus {
-        name: "rife-v4.6".to_string(),
-        available: model.exists(),
-        detail: if model.exists() { model.to_string_lossy().to_string() } else { "модель не найдена".to_string() },
-    });
     out
 }
 
-fn command_exists(name: &str) -> bool {
-    std::process::Command::new("where")
-        .arg(name)
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false)
+#[tauri::command]
+async fn check_components() -> Vec<ComponentStatus> {
+    task::spawn_blocking(check_components_sync)
+        .await
+        .unwrap_or_default()
 }
 
 #[derive(Serialize, Clone)]
@@ -253,119 +375,218 @@ pub struct SystemInfo {
     pub vulkan: String,
 }
 
-fn ps_value(script: &str) -> String {
-    std::process::Command::new("powershell")
-        .args(["-NoProfile", "-Command", script])
+fn query_system_info() -> SystemInfo {
+    let sys = System::new_all();
+
+    let os = System::long_os_version().unwrap_or_else(System::kernel_long_version);
+    let cpu = sys
+        .cpus()
+        .first()
+        .map(|c| c.brand().trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "N/A".to_string());
+    let ram_gb = format!("{:.1} GB", sys.total_memory() as f64 / 1024.0 / 1024.0 / 1024.0);
+
+    let gpu_parts = nvidia_query("name,driver_version");
+    let gpu = gpu_parts
+        .as_ref()
+        .and_then(|p| p.first().cloned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "N/A".to_string());
+    let driver = gpu_parts
+        .as_ref()
+        .and_then(|p| p.get(1).cloned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "N/A".to_string());
+
+    let vulkan = hidden_command("vulkaninfo")
+        .arg("--summary")
         .output()
         .ok()
         .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "N/A".to_string())
-}
+        .and_then(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .lines()
+                .find(|l| l.contains("Vulkan Instance Version"))
+                .map(|l| l.trim().to_string())
+        })
+        .unwrap_or_else(|| "N/A".to_string());
 
-#[tauri::command]
-fn system_info() -> SystemInfo {
     SystemInfo {
-        os: ps_value("(Get-CimInstance Win32_OperatingSystem).Caption"),
-        cpu: ps_value("(Get-CimInstance Win32_Processor | Select-Object -First 1).Name"),
-        ram_gb: ps_value("[math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory/1GB,1)"),
-        gpu: ps_value("(Get-CimInstance Win32_VideoController | Select-Object -First 1).Name"),
-        driver: ps_value("(Get-CimInstance Win32_VideoController | Select-Object -First 1).DriverVersion"),
-        vulkan: std::process::Command::new("vulkaninfo")
-            .arg("--summary")
-            .output()
-            .ok()
-            .filter(|o| o.status.success())
-            .and_then(|o| {
-                String::from_utf8_lossy(&o.stdout)
-                    .lines()
-                    .find(|l| l.contains("Vulkan Instance Version"))
-                    .map(|l| l.trim().to_string())
-            })
-            .unwrap_or_else(|| "N/A".to_string()),
+        os,
+        cpu,
+        ram_gb,
+        gpu,
+        driver,
+        vulkan,
     }
 }
 
 #[tauri::command]
-fn run_engine(app: AppHandle, args: Vec<String>) -> Result<u32, String> {
-    if ACTIVE_PID.lock().unwrap().is_some() {
-        return Err("уже выполняется задача".to_string());
-    }
+async fn system_info() -> SystemInfo {
+    task::spawn_blocking(query_system_info)
+        .await
+        .unwrap_or_else(|_| SystemInfo {
+            os: "N/A".into(),
+            cpu: "N/A".into(),
+            ram_gb: "N/A".into(),
+            gpu: "N/A".into(),
+            driver: "N/A".into(),
+            vulkan: "N/A".into(),
+        })
+}
 
+fn prepare_trim(args: &[String]) -> Result<(Vec<String>, Vec<String>, Option<PathBuf>), String> {
+    let mut cleaned = Vec::new();
     let mut ss = 0.0f64;
     let mut to: Option<f64> = None;
-    let mut cleaned: Vec<String> = Vec::new();
-    let mut it = args.into_iter();
-    while let Some(a) = it.next() {
-        match a.as_str() {
-            "--ss" => ss = it.next().and_then(|v| v.parse().ok()).unwrap_or(0.0),
-            "--to" => to = it.next().and_then(|v| v.parse().ok()),
-            _ => cleaned.push(a),
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--ss" => {
+                if let Some(v) = args.get(i + 1) {
+                    ss = v.parse().unwrap_or(0.0);
+                    i += 1;
+                }
+            }
+            "--to" => {
+                if let Some(v) = args.get(i + 1) {
+                    to = v.parse().ok();
+                    i += 1;
+                }
+            }
+            _ => cleaned.push(args[i].clone()),
         }
+        i += 1;
     }
 
     let needs_trim = ss > 0.0 || to.map(|t| t > ss).unwrap_or(false);
-    if needs_trim {
-        let input_idx = cleaned.iter().position(|a| a == "--input")
-            .and_then(|i| cleaned.get(i + 1))
-            .cloned()
-            .ok_or_else(|| "--input не указан".to_string())?;
-        let stem = PathBuf::from(&input_idx)
-            .file_stem()
-            .map(|s| s.to_string_lossy().to_string())
-            .unwrap_or_else(|| "clip".to_string());
-        let clip = std::env::temp_dir().join(format!(
-            "rtx_trim_{}_{}.mp4",
-            stem,
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis()
-        ));
-        let mut cmd = std::process::Command::new("ffmpeg");
-        cmd.args(["-hide_banner", "-loglevel", "error", "-y", "-ss", &ss.to_string(), "-i", &input_idx]);
-        if let Some(end) = to {
-            cmd.args(["-t", &(end - ss).to_string()]);
+    if !needs_trim {
+        return Ok((cleaned, Vec::new(), None));
+    }
+
+    let input = cleaned
+        .iter()
+        .position(|a| a == "--input")
+        .and_then(|i| cleaned.get(i + 1))
+        .cloned()
+        .ok_or_else(|| "--input не указан".to_string())?;
+
+    let stem = Path::new(&input)
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "clip".to_string());
+    let clip = std::env::temp_dir().join(format!(
+        "rtx_trim_{}_{}.mp4",
+        stem,
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis()
+    ));
+
+    let mut cmd = hidden_command(tool_path("ffmpeg"));
+    cmd.args(["-hide_banner", "-loglevel", "error", "-y", "-ss", &ss.to_string(), "-i", &input]);
+    if let Some(end) = to {
+        cmd.args(["-t", &(end - ss).to_string()]);
+    }
+    cmd.args(["-c", "copy", "-avoid_negative_ts", "make_zero"])
+        .arg(&clip)
+        .current_dir(bin_dir());
+
+    let status = cmd.status().map_err(|e| format!("ffmpeg trim: {e}"))?;
+    if !status.success() {
+        return Err("не удалось подготовить фрагмент через ffmpeg".to_string());
+    }
+
+    if let Some(pos) = cleaned.iter().position(|a| a == "--input") {
+        if let Some(v) = cleaned.get_mut(pos + 1) {
+            *v = clip.to_string_lossy().to_string();
         }
-        cmd.args(["-c", "copy", "-avoid_negative_ts", "make_zero", &clip.to_string_lossy()]);
-        let status = cmd.status().map_err(|e| format!("ffmpeg trim: {}", e))?;
-        if !status.success() {
-            return Err("не удалось подготовить фрагмент через ffmpeg".to_string());
+    }
+
+    let message = format!(
+        "Фрагмент: {} → {} сек (реальная обрезка ffmpeg)",
+        ss,
+        to.map(|t| t.to_string()).unwrap_or_else(|| "конец".into())
+    );
+    Ok((cleaned, vec![message], Some(clip)))
+}
+
+#[tauri::command]
+async fn run_engine(app: AppHandle, args: Vec<String>) -> Result<u32, String> {
+    if BUSY.swap(true, Ordering::SeqCst) {
+        return Err("уже выполняется задача".to_string());
+    }
+
+    let prepared = task::spawn_blocking(move || prepare_trim(&args)).await;
+    let (cleaned, logs, clip) = match prepared {
+        Ok(Ok(v)) => v,
+        Ok(Err(e)) => {
+            BUSY.store(false, Ordering::SeqCst);
+            return Err(e);
         }
-        let _ = app.emit("engine-log", format!("Фрагмент: {} → {} сек (реальная обрезка ffmpeg)", ss, to.map(|t| t.to_string()).unwrap_or_else(|| "конец".to_string())));
-        if let Some(pos) = cleaned.iter().position(|a| a == "--input") {
-            if let Some(v) = cleaned.get_mut(pos + 1) {
-                *v = clip.to_string_lossy().to_string();
-            }
+        Err(e) => {
+            BUSY.store(false, Ordering::SeqCst);
+            return Err(e.to_string());
         }
+    };
+
+    for line in logs {
+        let _ = app.emit("engine-log", line);
+    }
+    if let Some(clip) = clip {
         *TEMP_CLIP.lock().unwrap() = Some(clip);
     }
 
-    let (mut rx, child) = app
-        .shell()
-        .sidecar("rtx_engine")
-        .map_err(|e| e.to_string())?
-        .args(&cleaned)
-        .spawn()
-        .map_err(|e| e.to_string())?;
+    let engine = engine_path();
+    let work_dir = engine.parent().map(Path::to_path_buf).unwrap_or_else(app_dir);
+    let mut cmd = hidden_command(&engine);
+    cmd.args(&cleaned)
+        .current_dir(work_dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
 
-    let pid = child.pid();
+    let mut child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(e) => {
+            BUSY.store(false, Ordering::SeqCst);
+            cleanup_temp_clip();
+            return Err(format!("не удалось запустить rtx_engine: {e}"));
+        }
+    };
+
+    let pid = child.id();
     *ACTIVE_PID.lock().unwrap() = Some(pid);
 
-    thread::spawn(move || {
-        while let Some(event) = rx.blocking_recv() {
-            match event {
-                CommandEvent::Stdout(line) | CommandEvent::Stderr(line) => {
-                    let _ = app.emit("engine-log", String::from_utf8_lossy(&line).to_string());
-                }
-                CommandEvent::Terminated(payload) => {
-                    let code = payload.code.map(|c| c as u32).unwrap_or(u32::MAX);
-                    *ACTIVE_PID.lock().unwrap() = None;
-                    cleanup_temp_clip();
-                    let _ = app.emit("engine-done", code);
-                    break;
-                }
-                _ => {}
+    if let Some(stdout) = child.stdout.take() {
+        let app_out = app.clone();
+        thread::spawn(move || {
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                let _ = app_out.emit("engine-log", line);
             }
-        }
+        });
+    }
+    if let Some(stderr) = child.stderr.take() {
+        let app_err = app.clone();
+        thread::spawn(move || {
+            for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                let _ = app_err.emit("engine-log", line);
+            }
+        });
+    }
+
+    thread::spawn(move || {
+        let code = child
+            .wait()
+            .ok()
+            .and_then(|s| s.code().map(|c| c as u32))
+            .unwrap_or(u32::MAX);
+        *ACTIVE_PID.lock().unwrap() = None;
+        BUSY.store(false, Ordering::SeqCst);
+        cleanup_temp_clip();
+        let _ = app.emit("engine-done", code);
     });
 
     Ok(pid)
@@ -376,9 +597,10 @@ fn cancel_engine() -> Result<(), String> {
     let pid = ACTIVE_PID.lock().unwrap().take();
     match pid {
         Some(pid) => {
-            let _ = std::process::Command::new("taskkill")
+            let _ = hidden_command("taskkill")
                 .args(["/PID", &pid.to_string(), "/T", "/F"])
                 .output();
+            BUSY.store(false, Ordering::SeqCst);
             cleanup_temp_clip();
             Ok(())
         }
@@ -392,27 +614,31 @@ pub struct QualityMetrics {
     pub psnr: String,
 }
 
+fn metric(filter: &str, a: &str, b: &str) -> String {
+    hidden_command(tool_path("ffmpeg"))
+        .args(["-hide_banner", "-i", a, "-i", b, "-lavfi", filter, "-f", "null", "-"])
+        .current_dir(bin_dir())
+        .output()
+        .ok()
+        .map(|o| {
+            let text = String::from_utf8_lossy(&o.stderr);
+            text.lines()
+                .rev()
+                .find(|l| l.contains(filter))
+                .map(|l| l.trim().to_string())
+                .unwrap_or_else(|| "N/A".to_string())
+        })
+        .unwrap_or_else(|| "N/A".to_string())
+}
+
 #[tauri::command]
-fn quality_metrics(original: String, rendered: String) -> Result<QualityMetrics, String> {
-    fn metric(filter: &str, a: &str, b: &str) -> String {
-        std::process::Command::new("ffmpeg")
-            .args(["-hide_banner", "-i", a, "-i", b, "-lavfi", filter, "-f", "null", "-"])
-            .output()
-            .ok()
-            .map(|o| {
-                let text = String::from_utf8_lossy(&o.stderr);
-                text.lines()
-                    .rev()
-                    .find(|l| l.contains(filter))
-                    .map(|l| l.trim().to_string())
-                    .unwrap_or_else(|| "N/A".to_string())
-            })
-            .unwrap_or_else(|| "N/A".to_string())
-    }
-    Ok(QualityMetrics {
+async fn quality_metrics(original: String, rendered: String) -> Result<QualityMetrics, String> {
+    task::spawn_blocking(move || QualityMetrics {
         ssim: metric("SSIM", &original, &rendered),
         psnr: metric("PSNR", &original, &rendered),
     })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -420,16 +646,14 @@ fn watch_folder(app: AppHandle, path: String) -> Result<(), String> {
     let (tx, rx) = std::sync::mpsc::channel();
     let mut watcher = RecommendedWatcher::new(tx, Config::default()).map_err(|e| e.to_string())?;
     watcher
-        .watch(std::path::Path::new(&path), RecursiveMode::NonRecursive)
+        .watch(Path::new(&path), RecursiveMode::NonRecursive)
         .map_err(|e| e.to_string())?;
 
-    let app_clone = app.clone();
     thread::spawn(move || {
-        // keep watcher alive
         let _watcher = watcher;
         while let Ok(event) = rx.recv() {
             if let Ok(ev) = event {
-                let _ = app_clone.emit("watch-event", format!("{:?}", ev));
+                let _ = app.emit("watch-event", format!("{:?}", ev));
             }
         }
     });

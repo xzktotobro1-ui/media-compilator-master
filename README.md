@@ -15,6 +15,8 @@
 - Поддержка кодеков определяется реальным выводом `ffmpeg -encoders` и доступностью видеокарты.
 - Прогресс, скорость и ETA парсятся только из stdout/stderr запущенного sidecar-процесса.
 - В коде нет `Math.random()`, захардкоженных «RTX 4090 / 45°C / 60 FPS» или симуляции прогресса.
+- Все внешние процессы (`nvidia-smi`, `ffmpeg`, `ffprobe`, `rtx_engine`, `taskkill`, `vulkaninfo`) запускаются с флагом Windows `CREATE_NO_WINDOW`: чёрные консольные окна не появляются.
+- Паспорт системы берётся нативным крейтом `sysinfo` и прямым `nvidia-smi`; `powershell.exe` при старте и опросе железа не используется. Все проверки выполняются в фоне через `tokio::spawn_blocking`, поэтому окно открывается мгновенно.
 
 ## Возможности
 
@@ -32,16 +34,16 @@
 
 1. Скачайте `setup.exe` из [последнего релиза](https://github.com/xzktotobro1-ui/media-compilator-master/releases/latest).
 2. Запустите установщик: он предложит папку установки, создаст ярлыки и опционально добавит пункт «Сжать / Улучшить через RTX Media Master» в контекстное меню Windows (передаёт `%1` в аргументы).
-3. Рядом с `rtx-media-master.exe` устанавливаются `rtx_engine.exe`, `ffmpeg.exe`, `ffprobe.exe`, `rife-ncnn-vulkan.exe`, `vcomp140.dll`, папки `_internal/` и `models/` (включая `models/rife-v4.6`) из релиза v3.5.
+3. Рядом с `rtx-media-master.exe` разворачивается аккуратная структура: `bin/` (`ffmpeg.exe`, `ffprobe.exe`, `rife-ncnn-vulkan.exe`, `vcomp140.dll`), `engine/` (`rtx_engine.exe` + `_internal/`) и `models/` (включая `models/rife-v4.6`) из релиза v3.5. Rust находит их относительно каталога исполняемого файла.
 4. Для RIFE нужен GPU с поддержкой Vulkan и модель `rife-v4.6`. NVENC/AMF необязательны — есть программный фолбэк.
 
 ## Headless-бэкенд
 
-GUI запускает sidecar-бинарники из `src-tauri/binaries/` с суффиксом `-x86_64-pc-windows-msvc.exe`:
+GUI запускает sidecar-процессы по путям относительно каталога исполняемого файла:
 
-- `rtx_engine` — основной CLI-движок;
-- `ffmpeg`, `ffprobe` — медиаинструменты;
-- `rife-ncnn-vulkan` — нейросетевая интерполяция (при наличии).
+- `engine/rtx_engine.exe` — основной CLI-движок (вместе с `engine/_internal/`);
+- `bin/ffmpeg.exe`, `bin/ffprobe.exe` — медиаинструменты;
+- `bin/rife-ncnn-vulkan.exe` — нейросетевая интерполяция (при наличии).
 
 Пример прямого вызова:
 
@@ -60,8 +62,10 @@ rtx_engine.exe --input input.mp4 --output output.mp4 --fps 120 --codec auto --pr
 pyinstaller src/rtx_engine.spec --noconfirm --clean --distpath dist_engine
 
 # 2. Sidecar-бинарники: положите в src-tauri/binaries/ с суффиксом целевой платформы
-#    rtx_engine-x86_64-pc-windows-msvc.exe и его папку _internal/
-#    ffmpeg-x86_64-pc-windows-msvc.exe, ffprobe-x86_64-pc-windows-msvc.exe
+#    rtx_engine-x86_64-pc-windows-msvc.exe + _internal/  -> engine/
+#    ffmpeg/ffprobe/rife-ncnn-vulkan-*.exe + vcomp140.dll -> bin/
+#    models/rife-v4.6 и остальные модели                  -> models/
+#    Карта назначения задаётся в bundle.resources (tauri.conf.json)
 
 # 3. ESLint-free frontend + Tauri
 cd rtx-media-master

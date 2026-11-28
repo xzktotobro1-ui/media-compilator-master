@@ -26,16 +26,15 @@
   "bundle": {
     "active": true,
     "targets": "nsis",
-    "externalBin": [
-      "binaries/rtx_engine",
-      "binaries/ffmpeg",
-      "binaries/ffprobe",
-      "binaries/rife-ncnn-vulkan"
-    ],
+    "externalBin": [],
     "resources": {
-      "binaries/_internal/": "_internal/",
-      "binaries/models/": "models/",
-      "binaries/vcomp140.dll": ""
+      "binaries/ffmpeg-x86_64-pc-windows-msvc.exe": "bin/ffmpeg.exe",
+      "binaries/ffprobe-x86_64-pc-windows-msvc.exe": "bin/ffprobe.exe",
+      "binaries/rife-ncnn-vulkan-x86_64-pc-windows-msvc.exe": "bin/rife-ncnn-vulkan.exe",
+      "binaries/vcomp140.dll": "bin/vcomp140.dll",
+      "binaries/rtx_engine-x86_64-pc-windows-msvc.exe": "engine/rtx_engine.exe",
+      "binaries/_internal/": "engine/_internal/",
+      "binaries/models/": "models/"
     },
     "icon": [
       "icons/32x32.png",
