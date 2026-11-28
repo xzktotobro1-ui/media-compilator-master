@@ -733,8 +733,24 @@ async fn run_engine(app: AppHandle, args: Vec<String>) -> Result<u32, String> {
 
     let engine = engine_path();
     let work_dir = engine.parent().map(Path::to_path_buf).unwrap_or_else(app_dir);
+    let ffmpeg = tool_path("ffmpeg");
+    let ffprobe = tool_path("ffprobe");
+    let rife = tool_path("rife-ncnn-vulkan");
+    let models_dir = app_dir().join("models");
+
+    let mut full_args = Vec::new();
+    full_args.extend_from_slice(&cleaned);
+    full_args.push("--ffmpeg".to_string());
+    full_args.push(ffmpeg.to_string_lossy().to_string());
+    full_args.push("--ffprobe".to_string());
+    full_args.push(ffprobe.to_string_lossy().to_string());
+    full_args.push("--rife".to_string());
+    full_args.push(rife.to_string_lossy().to_string());
+    full_args.push("--models-dir".to_string());
+    full_args.push(models_dir.to_string_lossy().to_string());
+
     let mut cmd = hidden_command(&engine);
-    cmd.args(&cleaned)
+    cmd.args(&full_args)
         .current_dir(work_dir)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
