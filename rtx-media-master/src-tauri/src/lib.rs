@@ -28,6 +28,26 @@ fn hidden_command<S: AsRef<OsStr>>(program: S) -> Command {
     cmd
 }
 
+/// MIME-тип по расширению — браузерный <video> не умеет играть всё подряд.
+fn mime_for_path(path: &Path) -> &'static str {
+    match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "mp4" | "m4v" => "video/mp4",
+        "webm" => "video/webm",
+        "mkv" => "video/x-matroska",
+        "mov" => "video/quicktime",
+        "avi" => "video/x-msvideo",
+        "ts" | "m2ts" => "video/mp2t",
+        "ogv" => "video/ogg",
+        _ => "application/octet-stream",
+    }
+}
+
 /// Каталог исполняемого файла — единственный источник путей к sidecar-бинарникам.
 fn app_dir() -> PathBuf {
     std::env::current_exe()
@@ -209,6 +229,8 @@ fn calculate_target_bitrate(duration_sec: f64, audio_bitrate_kbps: u32, target_s
     (video_kbits / duration_sec) as u32
 }
 
+static SERVER_STOPS: Mutex<Vec<std::sync::Arc<AtomicBool>>> = Mutex::new(Vec::new());
+
 #[tauri::command]
 fn start_video_server(path: String) -> Result<String, String> {
     let file_path = PathBuf::from(&path);
@@ -216,13 +238,28 @@ fn start_video_server(path: String) -> Result<String, String> {
         return Err("файл не найден".to_string());
     }
     let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
+    listener.set_nonblocking(true).map_err(|e| e.to_string())?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
     let token = format!("{:x}", rand_simple());
     let token_clone = token.clone();
     let path_clone = file_path.clone();
+    let stop = std::sync::Arc::new(AtomicBool::new(false));
+    {
+        let mut stops = SERVER_STOPS.lock().unwrap();
+        // Сравнение открывает два потока одновременно, поэтому храним несколько
+        // серверов; ограничиваем список, чтобы старые потоки не копились.
+        if stops.len() >= 8 {
+            if let Some(old) = stops.first() {
+                old.store(true, Ordering::SeqCst);
+            }
+            stops.remove(0);
+        }
+        stops.push(stop.clone());
+    }
     thread::spawn(move || {
-        for stream in listener.incoming() {
-            if let Ok(mut stream) = stream {
+        while !stop.load(Ordering::SeqCst) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
                 let mut buf = [0u8; 4096];
                 let n = stream.read(&mut buf).unwrap_or(0);
                 let req = String::from_utf8_lossy(&buf[..n]);
@@ -247,6 +284,7 @@ fn start_video_server(path: String) -> Result<String, String> {
                 }
 
                 let file_size = std::fs::metadata(&path_clone).map(|m| m.len()).unwrap_or(0);
+                let mime = mime_for_path(&path_clone);
                 let mut f = match File::open(&path_clone) {
                     Ok(f) => f,
                     Err(_) => continue,
@@ -269,7 +307,7 @@ fn start_video_server(path: String) -> Result<String, String> {
                         continue;
                     }
                     let header = format!(
-                        "HTTP/1.1 206 Partial Content\r\nContent-Type: video/mp4\r\nContent-Range: bytes {}-{}/{}\r\nContent-Length: {}\r\nAccept-Ranges: bytes\r\n\r\n",
+                        "HTTP/1.1 206 Partial Content\r\nContent-Type: {mime}\r\nContent-Range: bytes {}-{}/{}\r\nContent-Length: {}\r\nAccept-Ranges: bytes\r\n\r\n",
                         start, end, file_size, len
                     );
                     let _ = stream.write_all(header.as_bytes());
@@ -277,12 +315,17 @@ fn start_video_server(path: String) -> Result<String, String> {
                     let _ = std::io::copy(&mut reader, &mut stream);
                 } else {
                     let header = format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nContent-Length: {}\r\nAccept-Ranges: bytes\r\n\r\n",
+                        "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nAccept-Ranges: bytes\r\n\r\n",
                         file_size
                     );
                     let _ = stream.write_all(header.as_bytes());
                     let _ = std::io::copy(&mut f, &mut stream);
                 }
+            }
+                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(std::time::Duration::from_millis(100));
+                }
+                Err(_) => break,
             }
         }
     });
@@ -498,10 +541,10 @@ async fn ffmpeg_codec_matrix() -> Result<Vec<CodecInfo>, String> {
             });
         }
 
-        // VVC
-        if has("libvvc") {
+        // VVC (в ffmpeg 9.x энкодер называется libvvenc)
+        if has("libvvenc") {
             matrix.push(CodecInfo {
-                name: "libvvc".into(),
+                name: "libvvenc".into(),
                 available: true,
                 hardware: false,
                 note: "Программный (VVC)".into(),
@@ -697,6 +740,10 @@ async fn run_engine(app: AppHandle, args: Vec<String>) -> Result<u32, String> {
 
     let mut full_args = Vec::new();
     full_args.extend_from_slice(&cleaned);
+    // Движок v3.5 падает на zscale при конвертации цветовых метаданных
+    // (ffmpeg: "no path between colorspaces"). Отключаем её принудительно,
+    // чтобы базовое кодирование работало на любом SDR-исходнике.
+    full_args.push("--no-color-metadata".to_string());
     full_args.push("--ffmpeg".to_string());
     full_args.push(ffmpeg.to_string_lossy().to_string());
     full_args.push("--ffprobe".to_string());
@@ -709,6 +756,7 @@ async fn run_engine(app: AppHandle, args: Vec<String>) -> Result<u32, String> {
     let mut cmd = hidden_command(&engine);
     cmd.args(&full_args)
         .current_dir(work_dir)
+        .env("PYTHONUNBUFFERED", "1")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -743,11 +791,7 @@ async fn run_engine(app: AppHandle, args: Vec<String>) -> Result<u32, String> {
     }
 
     thread::spawn(move || {
-        let code = child
-            .wait()
-            .ok()
-            .and_then(|s| s.code().map(|c| c as u32))
-            .unwrap_or(u32::MAX);
+        let code = child.wait().ok().and_then(|s| s.code()).unwrap_or(-1);
         *ACTIVE_PID.lock().unwrap() = None;
         BUSY.store(false, Ordering::SeqCst);
         cleanup_temp_clip();
@@ -780,8 +824,12 @@ pub struct QualityMetrics {
 }
 
 fn metric(filter: &str, a: &str, b: &str) -> String {
+    // Имя lavfi-фильтра всегда в нижнем регистре (ssim/psnr), а строка
+    // результата содержит его в верхнем регистре (SSIM/PSNR).
+    let lavfi = filter.to_ascii_lowercase();
+    let needle = filter.to_ascii_uppercase();
     hidden_command(tool_path("ffmpeg"))
-        .args(["-hide_banner", "-i", a, "-i", b, "-lavfi", filter, "-f", "null", "-"])
+        .args(["-hide_banner", "-i", a, "-i", b, "-lavfi", &lavfi, "-f", "null", "-"])
         .current_dir(bin_dir())
         .output()
         .ok()
@@ -789,7 +837,7 @@ fn metric(filter: &str, a: &str, b: &str) -> String {
             let text = String::from_utf8_lossy(&o.stderr);
             text.lines()
                 .rev()
-                .find(|l| l.contains(filter))
+                .find(|l| l.to_ascii_uppercase().contains(&needle))
                 .map(|l| l.trim().to_string())
                 .unwrap_or_else(|| "N/A".to_string())
         })
@@ -806,6 +854,8 @@ async fn quality_metrics(original: String, rendered: String) -> Result<QualityMe
     .map_err(|e| e.to_string())
 }
 
+static WATCHER: Mutex<Option<RecommendedWatcher>> = Mutex::new(None);
+
 #[tauri::command]
 fn watch_folder(app: AppHandle, path: String) -> Result<(), String> {
     let (tx, rx) = std::sync::mpsc::channel();
@@ -814,15 +864,56 @@ fn watch_folder(app: AppHandle, path: String) -> Result<(), String> {
         .watch(Path::new(&path), RecursiveMode::NonRecursive)
         .map_err(|e| e.to_string())?;
 
+    // Заменяем предыдущий watcher: старый поток завершится по закрытию канала,
+    // а не будет висеть до выхода из приложения.
+    *WATCHER.lock().unwrap() = Some(watcher);
+
     thread::spawn(move || {
-        let _watcher = watcher;
         while let Ok(event) = rx.recv() {
             if let Ok(ev) = event {
-                let _ = app.emit("watch-event", format!("{:?}", ev));
+                let payload = serde_json::json!({
+                    "kind": format!("{:?}", ev.kind),
+                    "paths": ev
+                        .paths
+                        .iter()
+                        .map(|p| p.to_string_lossy().to_string())
+                        .collect::<Vec<_>>(),
+                });
+                let _ = app.emit("watch-event", payload);
             }
         }
     });
     Ok(())
+}
+
+#[tauri::command]
+fn read_text_file(path: String) -> Result<String, String> {
+    std::fs::read_to_string(&path).map_err(|e| format!("не удалось прочитать {path}: {e}"))
+}
+
+#[tauri::command]
+fn write_text_file(path: String, contents: String) -> Result<(), String> {
+    std::fs::write(&path, contents).map_err(|e| format!("не удалось записать {path}: {e}"))
+}
+
+#[derive(Serialize)]
+pub struct ToolPaths {
+    pub ffmpeg: String,
+    pub ffprobe: String,
+    pub rife: String,
+    pub models: String,
+    pub engine: String,
+}
+
+#[tauri::command]
+fn tool_paths() -> ToolPaths {
+    ToolPaths {
+        ffmpeg: tool_path("ffmpeg").to_string_lossy().to_string(),
+        ffprobe: tool_path("ffprobe").to_string_lossy().to_string(),
+        rife: tool_path("rife-ncnn-vulkan").to_string_lossy().to_string(),
+        models: app_dir().join("models").to_string_lossy().to_string(),
+        engine: engine_path().to_string_lossy().to_string(),
+    }
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -845,7 +936,10 @@ pub fn run() {
             system_info,
             run_engine,
             cancel_engine,
-            quality_metrics
+            quality_metrics,
+            read_text_file,
+            write_text_file,
+            tool_paths
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

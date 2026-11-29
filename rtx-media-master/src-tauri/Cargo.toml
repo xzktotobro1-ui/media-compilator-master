@@ -1,8 +1,8 @@
 [package]
 name = "rtx-media-master"
-version = "4.1.0"
-description = "A Tauri App"
-authors = ["you"]
+version = "4.1.1"
+description = "RTX Media Master v4.1 — Novator Edition: NVIDIA-accelerated video transcoding studio"
+authors = ["xzkto"]
 edition = "2024"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html

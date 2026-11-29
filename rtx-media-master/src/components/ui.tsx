@@ -124,23 +124,23 @@ export function Toggle({
     <button
       type="button"
       onClick={() => onChange(!checked)}
-      className="inline-flex items-center gap-2.5"
+      className="inline-flex shrink-0 items-center gap-2.5 whitespace-nowrap"
       aria-pressed={checked}
     >
       <span
         className={cn(
-          "relative h-5 w-9 rounded-full transition-colors",
+          "relative h-5 w-9 shrink-0 overflow-hidden rounded-full transition-colors",
           checked ? "bg-gradient-to-r from-emerald-500 to-cyan-500" : "bg-white/10",
         )}
       >
         <span
           className={cn(
-            "absolute top-0.5 h-4 w-4 rounded-full bg-white shadow transition-transform",
-            checked ? "translate-x-[18px]" : "translate-x-0.5",
+            "absolute top-0.5 left-0.5 h-4 w-4 rounded-full bg-white shadow transition-transform",
+            checked ? "translate-x-4" : "translate-x-0",
           )}
         />
       </span>
-      {label && <span className="text-sm text-zinc-300">{label}</span>}
+      {label && <span className="shrink-0 text-sm text-zinc-300">{label}</span>}
     </button>
   );
 }

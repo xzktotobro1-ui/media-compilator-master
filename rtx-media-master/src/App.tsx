@@ -2,8 +2,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open, save } from "@tauri-apps/plugin-dialog";
-import { readTextFile, writeTextFile } from "@tauri-apps/plugin-fs";
 import { openPath } from "@tauri-apps/plugin-opener";
 import { sendNotification } from "@tauri-apps/plugin-notification";
 import { AnimatePresence, motion } from "framer-motion";
@@ -59,6 +59,8 @@ type GpuInfo = {
 type ComponentStatus = { name: string; available: boolean; detail: string };
 type SystemInfo = { os: string; cpu: string; ram_gb: string; gpu: string; driver: string; vulkan: string };
 type QualityMetrics = { ssim: string; psnr: string };
+type CodecInfo = { name: string; available: boolean; hardware: boolean; note: string };
+type ToolPaths = { ffmpeg: string; ffprobe: string; rife: string; models: string; engine: string };
 
 type QueueItem = {
   id: string;
@@ -88,13 +90,11 @@ type Preset = {
 };
 
 type Settings = {
-  mode: "compress" | "rife";
   codec: string;
   fps: string;
   profile: string;
   enhance: boolean;
   crf: number;
-  targetSize: number;
   audio: string;
   scale: string;
   afterComplete: string;
@@ -102,13 +102,11 @@ type Settings = {
 };
 
 const DEFAULT_SETTINGS: Settings = {
-  mode: "compress",
   codec: "auto",
   fps: "original",
   profile: "balanced",
   enhance: false,
   crf: 25,
-  targetSize: 25,
   audio: "copy",
   scale: "original",
   afterComplete: "none",
@@ -119,30 +117,30 @@ const PRESETS: Preset[] = [
   {
     id: "telegram",
     title: "Telegram / Discord",
-    subtitle: "Целевой размер 10–100 МБ",
+    subtitle: "H.264 Compact · AAC",
     icon: Zap,
-    apply: { mode: "compress", codec: "h264", profile: "compact", targetSize: 25, audio: "aac" },
+    apply: { codec: "h264", profile: "compact", audio: "aac" },
   },
   {
     id: "archive",
     title: "Мастер-архив",
     subtitle: "AV1 / HEVC 10-bit, без видимой потери",
     icon: Layers,
-    apply: { mode: "compress", codec: "av1", profile: "quality", crf: 24 },
+    apply: { codec: "av1", profile: "quality", crf: 24 },
   },
   {
     id: "rife",
     title: "Кино и Аниме 60/120",
     subtitle: "RIFE AI + NVENC/AMF",
     icon: Sparkles,
-    apply: { mode: "rife", fps: "60", codec: "hevc", profile: "quality" },
+    apply: { fps: "60", codec: "hevc", profile: "quality" },
   },
   {
     id: "enhance",
     title: "Реставрация + Резкость",
-    subtitle: "bwdif · hqdn3d · zscale · CAS",
+    subtitle: "bwdif · hqdn3d · CAS",
     icon: Wand2,
-    apply: { mode: "compress", enhance: true, profile: "quality", codec: "hevc" },
+    apply: { enhance: true, profile: "quality", codec: "hevc" },
   },
 ];
 
@@ -231,6 +229,7 @@ export default function App() {
       return {};
     }
   });
+  const [presetName, setPresetName] = useState("");
   const [watchDir, setWatchDir] = useState<string | null>(null);
   const [watchEvents, setWatchEvents] = useState<string[]>([]);
   const [videoA, setVideoA] = useState<string | null>(null);
@@ -240,12 +239,34 @@ export default function App() {
   const [playbackSpeed, setPlaybackSpeed] = useState(1);
   const [syncPlay, setSyncPlay] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [codecMatrix, setCodecMatrix] = useState<CodecInfo[]>([]);
+  const [toolPaths, setToolPaths] = useState<ToolPaths | null>(null);
+  const [comparePathA, setComparePathA] = useState<string | null>(null);
+  const [comparePathB, setComparePathB] = useState<string | null>(null);
+  const [compareFpsA, setCompareFpsA] = useState(0);
+  const [compareFpsB, setCompareFpsB] = useState(0);
   const videoARef = useRef<HTMLVideoElement>(null);
   const videoBRef = useRef<HTMLVideoElement>(null);
+  const encodeStartRef = useRef<number>(0);
+  const videoDurationRef = useRef<number>(0);
+  const runningRef = useRef(false);
+  const cancelRequestedRef = useRef(false);
+  const activeItemRef = useRef<QueueItem | null>(null);
+  const queueRef = useRef<QueueItem[]>([]);
+  const settingsRef = useRef<Settings>(DEFAULT_SETTINGS);
+  const startItemRef = useRef<(item: QueueItem, testSeconds?: number) => Promise<void>>(async () => {});
+  const addWatchFileRef = useRef<(path: string) => void>(() => {});
   const win = useMemo(() => getCurrentWindow(), []);
 
   const set = <K extends keyof Settings>(key: K, value: Settings[K]) =>
     setSettings((prev) => ({ ...prev, [key]: value }));
+
+  useEffect(() => {
+    queueRef.current = queue;
+  }, [queue]);
+  useEffect(() => {
+    settingsRef.current = settings;
+  }, [settings]);
 
   useEffect(() => {
     const loadGpu = async () => {
@@ -268,8 +289,32 @@ export default function App() {
     let alive = true;
     invoke<ComponentStatus[]>("check_components").then((v) => alive && setComponents(v)).catch(() => {});
     invoke<SystemInfo>("system_info").then((v) => alive && setSystem(v)).catch(() => {});
+    invoke<CodecInfo[]>("ffmpeg_codec_matrix").then((v) => alive && setCodecMatrix(v)).catch(() => {});
+    invoke<ToolPaths>("tool_paths").then((v) => alive && setToolPaths(v)).catch(() => {});
     return () => {
       alive = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    let alive = true;
+    let unlisten: (() => void) | undefined;
+    getCurrentWebview()
+      .onDragDropEvent((event) => {
+        if (event.payload.type === "drop") {
+          event.payload.paths
+            .filter((p) => /\.(mp4|mkv|mov|webm|avi|m4v)$/i.test(p))
+            .forEach((p) => addWatchFileRef.current(p));
+        }
+      })
+      .then((fn) => {
+        if (alive) unlisten = fn;
+        else fn();
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+      unlisten?.();
     };
   }, []);
 
@@ -280,71 +325,123 @@ export default function App() {
         const line = String(e.payload);
         const entry = parseLogLine(line);
         setLogs((prev) => [...prev.slice(-499), entry]);
-        const frame = line.match(/frame=\s*(\d+)/);
-        const time = line.match(/time=\s*([\d:.]+)/);
-        const spd = line.match(/speed=\s*([\d.]+x)/);
-        if (frame || time) {
-          const t = time?.[1];
-          if (t) {
-            const parts = t.split(":").map(Number);
-            const sec = parts.length === 3 ? parts[0] * 3600 + parts[1] * 60 + parts[2] : Number(t) || 0;
-            const total = queue[0]?.duration || 0;
-            if (total > 0) {
-              const pct = Math.min(100, (sec / total) * 100);
-              setProgress(pct);
-              win.setProgressBar({ progress: pct / 100 }).catch(() => {});
-              const remain = total - sec;
-              const speedVal = spd ? parseFloat(spd[1]) : 0;
-              setEta(speedVal > 0 ? fmtTime(remain / speedVal) : "N/A");
+        // rtx_engine prints progress as percentage lines: " 98.0%" or "100.0%"
+        const pctMatch = line.match(/^\s*(\d+\.?\d*)\s*%/);
+        if (pctMatch) {
+          const pct = Math.min(100, parseFloat(pctMatch[1]));
+          setProgress(pct);
+          win.setProgressBar({ progress: pct / 100 }).catch(() => {});
+          const elapsed = (Date.now() - encodeStartRef.current) / 1000;
+          if (elapsed > 0.5 && pct > 0) {
+            const remainPct = 100 - pct;
+            const rate = pct / elapsed;
+            const etaSec = remainPct / rate;
+            setEta(fmtTime(etaSec));
+            const vidDur = videoDurationRef.current;
+            if (vidDur > 0) {
+              const processedSec = vidDur * (pct / 100);
+              const speedVal = processedSec / elapsed;
+              setSpeed(`${speedVal.toFixed(2)}x`);
             }
           }
-          if (spd) setSpeed(spd[1]);
           setStage("Кодирование");
         }
+        if (/downscale|downscal/i.test(line)) setStage("Downscale");
         if (/scene|scdet|сцен/i.test(line)) setStage("Сцены");
         if (/rife|interpol/i.test(line)) setStage("RIFE AI");
         if (/verif|ffprobe|проверк/i.test(line)) setStage("Проверка");
+        if (/error|ошибка/i.test(line)) setStage("Ошибка");
       }),
     );
     unlisteners.push(
       listen<number>("engine-done", (e) => {
         const code = Number(e.payload);
+        const cancelled = cancelRequestedRef.current;
+        const finished = activeItemRef.current;
+        cancelRequestedRef.current = false;
+        activeItemRef.current = null;
+        runningRef.current = false;
         setRunning(false);
-        setProgress(code === 0 ? 100 : progress);
-        setStage(code === 0 ? "Готово" : "Ошибка");
         win.setProgressBar({ progress: 0 }).catch(() => {});
-        try {
-          sendNotification({
-            title: code === 0 ? "RTX Media Master — готово" : "RTX Media Master — ошибка",
-            body: code === 0 ? "Очередь обработана" : `Код завершения: ${code}`,
-          });
-        } catch {
-          /* уведомления могут быть отключены системой */
+
+        if (cancelled) {
+          setProgress(0);
+          setSpeed("N/A");
+          setEta("N/A");
+          setStage("Отменено");
+          return;
         }
-        if (code === 0 && settings.afterComplete === "folder") {
-          openPath(".").catch(() => {});
-        }
-        if (code === 0 && settings.afterComplete === "sound") {
+
+        if (code === 0) {
+          setProgress(100);
+          setStage("Готово");
+          const current = queueRef.current;
+          const nextQueue = finished ? current.filter((i) => i.id !== finished.id) : current;
+          if (finished) {
+            queueRef.current = nextQueue;
+            setQueue(nextQueue);
+          }
+          const after = settingsRef.current.afterComplete;
+          if (after === "folder") {
+            const dir =
+              settingsRef.current.outputDir ||
+              (finished ? finished.path.replace(/[\\/][^\\/]+$/, "") : ".");
+            openPath(dir).catch(() => {});
+          }
+          if (after === "sound") {
+            try {
+              const ctx = new AudioContext();
+              const osc = ctx.createOscillator();
+              const gain = ctx.createGain();
+              osc.connect(gain).connect(ctx.destination);
+              osc.frequency.value = 880;
+              gain.gain.value = 0.08;
+              osc.start();
+              osc.stop(ctx.currentTime + 0.2);
+            } catch {
+              /* звук недоступен */
+            }
+          }
+          const next = nextQueue[0];
+          if (next) {
+            setStage("Следующий файл");
+            window.setTimeout(() => startItemRef.current(next), 250);
+          }
           try {
-            const ctx = new AudioContext();
-            const osc = ctx.createOscillator();
-            const gain = ctx.createGain();
-            osc.connect(gain).connect(ctx.destination);
-            osc.frequency.value = 880;
-            gain.gain.value = 0.08;
-            osc.start();
-            osc.stop(ctx.currentTime + 0.2);
+            sendNotification({
+              title: "RTX Media Master — готово",
+              body: next ? `Готово: ${finished?.name ?? "файл"}` : "Очередь обработана",
+            });
           } catch {
-            /* звук недоступен */
+            /* уведомления могут быть отключены системой */
+          }
+        } else {
+          setStage("Ошибка");
+          setError(`rtx_engine завершился с кодом ${code}`);
+          try {
+            sendNotification({
+              title: "RTX Media Master — ошибка",
+              body: `Код завершения: ${code}`,
+            });
+          } catch {
+            /* уведомления могут быть отключены системой */
           }
         }
       }),
     );
     unlisteners.push(
-      listen<string>("watch-event", (e) => setWatchEvents((prev) => [String(e.payload), ...prev].slice(0, 50))),
+      listen<{ kind?: string; paths?: string[] }>("watch-event", (e) => {
+        const payload = e.payload || {};
+        const paths = payload.paths || [];
+        if (!paths.length) return;
+        setWatchEvents((prev) => [`${payload.kind ?? "event"}: ${paths.join(", ")}`, ...prev].slice(0, 50));
+        paths
+          .filter((p) => /\.(mp4|mkv|mov|webm|avi|m4v)$/i.test(p))
+          .forEach((p) => addWatchFileRef.current(p));
+      }),
     );
     return () => unlisteners.forEach((u) => u.then((f) => f()));
-  }, [queue, progress, win, settings.afterComplete]);
+  }, [win]);
 
   useEffect(() => {
     localStorage.setItem("rtx-presets", JSON.stringify(customPresets));
@@ -365,79 +462,125 @@ export default function App() {
     }
   };
 
-  const removeItem = (id: string) => setQueue((prev) => prev.filter((i) => i.id !== id));
+  const addWatchFile = async (path: string) => {
+    if (queueRef.current.some((i) => i.path === path)) return;
+    try {
+      const data = await invoke("probe_media", { path });
+      const item = parseProbe(data, path);
+      setQueue((prev) => {
+        if (prev.some((i) => i.path === path)) return prev;
+        const next = [...prev, item];
+        queueRef.current = next;
+        return next;
+      });
+      setWatchEvents((prev) => [`+ ${item.name}`, ...prev].slice(0, 50));
+    } catch (e) {
+      setWatchEvents((prev) => [`! ${path}: ${String(e)}`, ...prev].slice(0, 50));
+    }
+  };
+  addWatchFileRef.current = addWatchFile;
+
+  const removeItem = (id: string) =>
+    setQueue((prev) => {
+      const next = prev.filter((i) => i.id !== id);
+      queueRef.current = next;
+      return next;
+    });
   const moveItem = (from: number, to: number) => {
     setQueue((prev) => {
       const next = [...prev];
       if (to < 0 || to >= next.length) return prev;
       const [item] = next.splice(from, 1);
       next.splice(to, 0, item);
+      queueRef.current = next;
       return next;
     });
   };
 
-  const calcBitrate = async (item: QueueItem) => {
-    try {
-      const br = await invoke<number>("calculate_target_bitrate", {
-        durationSec: item.duration,
-        audioBitrateKbps: 128,
-        targetSizeMb: settings.targetSize,
-      });
-      setLogs((prev) => [...prev, { time: new Date().toLocaleTimeString("ru-RU", { hour12: false }), level: "INFO", text: `${item.name}: видео ${br} kbps при лимите ${settings.targetSize} МБ` }]);
-    } catch (e) {
-      setError(String(e));
-    }
-  };
-
-  const buildArgs = (item: QueueItem, testSeconds?: number) => {
-    const args = ["--input", item.path, "--fps", settings.fps === "original" ? String(Math.round(item.fps)) : settings.fps, "--codec", settings.codec, "--preset", settings.profile];
+  const buildArgs = (item: QueueItem, testSeconds?: number, forCli = false) => {
+    const fps = settings.fps === "original" ? String(Math.max(1, Math.round(item.fps))) : settings.fps;
+    const args = ["--input", item.path, "--fps", fps, "--codec", settings.codec, "--preset", settings.profile];
     if (settings.crf) args.push("--crf", String(settings.crf));
     if (settings.enhance) args.push("--enhance");
     if (settings.audio !== "copy") args.push("--audio-codec", settings.audio, "--audio-bitrate", settings.audio === "opus" ? "128k" : "192k");
     if (settings.scale !== "original") args.push("--scale", settings.scale);
-    if (testSeconds) {
-      args.push("--ss", String(item.trimIn), "--to", String(item.trimIn + testSeconds));
-    } else {
-      if (item.trimIn > 0) args.push("--ss", String(item.trimIn));
-      if (item.trimOut !== null && item.trimOut > item.trimIn) args.push("--to", String(item.trimOut));
+    // Движок не понимает --ss/--to — обрезку делает Rust-обёртка.
+    // В CLI-строке их не показываем, иначе команда не запустится напрямую.
+    if (!forCli) {
+      if (testSeconds) {
+        args.push("--ss", String(item.trimIn), "--to", String(item.trimIn + testSeconds));
+      } else {
+        if (item.trimIn > 0) args.push("--ss", String(item.trimIn));
+        if (item.trimOut !== null && item.trimOut > item.trimIn) args.push("--to", String(item.trimOut));
+      }
     }
     if (settings.outputDir) {
-      const outName = item.path.split(/[\\/]/).pop() || "out.mp4";
+      const inDir = item.path.replace(/[\\/][^\\/]+$/, "");
+      const sameDir = settings.outputDir.replace(/[\\/]+$/, "") === inDir;
+      const base = item.path.split(/[\\/]/).pop() || "out.mp4";
+      // Не перезаписываем исходник, если выходная папка совпадает с исходной.
+      const outName = sameDir ? base.replace(/(\.[^.]+)$/, "_master$1") : base;
       args.push("--output", `${settings.outputDir}\\${outName}`);
     }
     return args;
   };
 
-  const startRender = async (testSeconds?: number) => {
-    const item = queue[0];
-    if (!item || running) return;
+  const startItem = async (item: QueueItem, testSeconds?: number) => {
     setError(null);
-    setLogs([]);
     setProgress(0);
+    setSpeed("N/A");
+    setEta("N/A");
     setStage("Анализ");
+    cancelRequestedRef.current = false;
+    activeItemRef.current = item;
+    encodeStartRef.current = Date.now();
+    videoDurationRef.current = item.duration;
+    runningRef.current = true;
+    setRunning(true);
     try {
       await invoke("run_engine", { args: buildArgs(item, testSeconds) });
-      setRunning(true);
     } catch (e) {
+      runningRef.current = false;
+      setRunning(false);
+      setStage("Ошибка");
       setError(String(e));
     }
   };
+  startItemRef.current = startItem;
+
+  const startRender = async (testSeconds?: number) => {
+    if (runningRef.current) return;
+    const item = queueRef.current[0] ?? queue[0];
+    if (!item) return;
+    setLogs([]);
+    await startItem(item, testSeconds);
+  };
 
   const cancelRender = async () => {
+    cancelRequestedRef.current = true;
     try {
       await invoke("cancel_engine");
+      runningRef.current = false;
       setRunning(false);
+      setProgress(0);
+      setSpeed("N/A");
+      setEta("N/A");
       setStage("Отменено");
       win.setProgressBar({ progress: 0 }).catch(() => {});
     } catch (e) {
+      cancelRequestedRef.current = false;
       setError(String(e));
     }
   };
 
   const checkEncoders = async () => {
     try {
-      const out = await invoke<string>("ffmpeg_encoders");
+      const [out, matrix] = await Promise.all([
+        invoke<string>("ffmpeg_encoders"),
+        invoke<CodecInfo[]>("ffmpeg_codec_matrix"),
+      ]);
       setEncoders(out);
+      setCodecMatrix(matrix);
     } catch (e) {
       setEncoders(String(e));
     }
@@ -458,26 +601,42 @@ export default function App() {
     const file = await open({ multiple: false, filters: [{ name: "Video", extensions: ["mp4", "mkv", "mov", "webm", "avi", "m4v"] }] });
     if (!file) return;
     try {
-      const url = await invoke<string>("start_video_server", { path: file });
-      if (slot === "a") setVideoA(url);
-      else setVideoB(url);
+      const [url, data] = await Promise.all([
+        invoke<string>("start_video_server", { path: file }),
+        invoke("probe_media", { path: file }),
+      ]);
+      const item = parseProbe(data, file);
+      if (slot === "a") {
+        setVideoA(url);
+        setComparePathA(file);
+        setCompareFpsA(item.fps);
+      } else {
+        setVideoB(url);
+        setComparePathB(file);
+        setCompareFpsB(item.fps);
+      }
     } catch (e) {
       setError(String(e));
     }
   };
 
   const stepFrame = (delta: number) => {
-    [videoARef.current, videoBRef.current].forEach((v) => {
-      if (v) v.currentTime = Math.max(0, Math.min(v.duration || 0, v.currentTime + delta / 24));
+    const fpsA = compareFpsA > 0 ? compareFpsA : 24;
+    const fpsB = compareFpsB > 0 ? compareFpsB : 24;
+    [videoARef.current, videoBRef.current].forEach((v, i) => {
+      if (!v) return;
+      const step = delta / (i === 0 ? fpsA : fpsB);
+      const limit = Number.isFinite(v.duration) ? v.duration : Number.MAX_SAFE_INTEGER;
+      v.currentTime = Math.max(0, Math.min(limit, v.currentTime + step));
     });
   };
 
   const runMetrics = async () => {
-    if (!videoA || !videoB) return;
+    if (!comparePathA || !comparePathB) return;
     try {
       const result = await invoke<QualityMetrics>("quality_metrics", {
-        original: videoA.split("?")[0].replace("http://127.0.0.1:", ""),
-        rendered: videoB.split("?")[0].replace("http://127.0.0.1:", ""),
+        original: comparePathA,
+        rendered: comparePathB,
       });
       setMetrics(result);
     } catch (e) {
@@ -493,22 +652,23 @@ export default function App() {
     }
   };
 
-  const savePreset = async () => {
-    const name = window.prompt("Имя пресета");
+  const savePreset = () => {
+    const name = presetName.trim();
     if (!name) return;
     setCustomPresets((prev) => ({ ...prev, [name]: settings }));
+    setPresetName("");
   };
 
   const exportPresets = async () => {
     const path = await save({ defaultPath: "rtx-presets.json", filters: [{ name: "JSON", extensions: ["json"] }] });
-    if (path) await writeTextFile(path, JSON.stringify(customPresets, null, 2));
+    if (path) await invoke("write_text_file", { path, contents: JSON.stringify(customPresets, null, 2) });
   };
 
   const importPresets = async () => {
     const path = await open({ multiple: false, filters: [{ name: "JSON", extensions: ["json"] }] });
     if (!path) return;
     try {
-      const text = await readTextFile(path);
+      const text = await invoke<string>("read_text_file", { path });
       setCustomPresets(JSON.parse(text));
     } catch (e) {
       setError(String(e));
@@ -518,23 +678,22 @@ export default function App() {
   const cliCommand = useMemo(() => {
     const item = queue[0];
     if (!item) return "—";
-    return `rtx_engine ${buildArgs(item).join(" ")}`;
-  }, [queue, settings]);
+    const args = buildArgs(item, undefined, true);
+    args.push("--no-color-metadata");
+    if (!toolPaths) return `rtx_engine ${args.join(" ")}`;
+    return [
+      `"${toolPaths.engine}"`,
+      "--ffmpeg", `"${toolPaths.ffmpeg}"`,
+      "--ffprobe", `"${toolPaths.ffprobe}"`,
+      "--rife", `"${toolPaths.rife}"`,
+      "--models-dir", `"${toolPaths.models}"`,
+      ...args,
+    ].join(" ");
+  }, [queue, settings, toolPaths]);
 
   const filteredLogs = logs.filter(
     (l) => (logFilter === "ALL" || l.level === logFilter) && l.text.toLowerCase().includes(search.toLowerCase()),
   );
-
-  const encoderFlags = useMemo(() => {
-    const out = encoders.toLowerCase();
-    return {
-      av1: out.includes("av1"),
-      hevc: out.includes("hevc") || out.includes("h265"),
-      h264: out.includes("h264"),
-      nvenc: out.includes("nvenc"),
-      vulkan: !!gpu && gpu.name !== "N/A",
-    };
-  }, [encoders, gpu]);
 
   return (
     <div className="relative h-screen overflow-hidden bg-[#09090B] text-zinc-200">
@@ -681,7 +840,6 @@ export default function App() {
                           <div className="flex items-center gap-2">
                             <Input type="number" value={item.trimIn} onChange={(e) => setQueue((p) => p.map((q) => q.id === item.id ? { ...q, trimIn: Number(e.target.value) } : q))} className="w-16" title="Trim In, сек" />
                             <Input type="number" value={item.trimOut ?? ""} onChange={(e) => setQueue((p) => p.map((q) => q.id === item.id ? { ...q, trimOut: e.target.value === "" ? null : Number(e.target.value) } : q))} className="w-16" title="Trim Out, сек" />
-                            <Button variant="ghost" size="icon" title="Рассчитать битрейт" onClick={() => calcBitrate(item)}><Gauge size={14} /></Button>
                             <Button variant="ghost" size="icon" title="Тест 5 сек" onClick={() => startRender(5)}><Timer size={14} /></Button>
                             <Button variant="ghost" size="icon" title="Удалить" onClick={() => removeItem(item.id)}><Trash2 size={14} /></Button>
                           </div>
@@ -706,7 +864,7 @@ export default function App() {
 
             {tab === 1 && (
               <div className="space-y-4">
-                <SectionTitle title="Студия сравнения До / После" subtitle="Локальный HTTP-поток с поддержкой Range · синхронное воспроизведение" />
+                <SectionTitle title="Студия сравнения До / После" subtitle="Локальный HTTP-поток с поддержкой Range · WebView2 надёжно играет MP4/H.264; MKV/HEVC — по системным кодекам" />
                 <div className="flex flex-wrap gap-2">
                   <Button variant="outline" size="sm" onClick={() => pickCompare("a")}><Upload size={13} /> Оригинал</Button>
                   <Button variant="outline" size="sm" onClick={() => pickCompare("b")}><Upload size={13} /> Результат</Button>
@@ -726,16 +884,19 @@ export default function App() {
                   }}>{syncPlay ? <Pause size={13} /> : <Play size={13} />} {syncPlay ? "Пауза" : "Синхронно"}</Button>
                   <Button variant="primary" size="sm" onClick={runMetrics}><ScanLine size={13} /> SSIM / PSNR</Button>
                 </div>
-                <div className="relative grid grid-cols-2 gap-2 overflow-hidden rounded-2xl border border-white/[0.08] bg-black">
-                  <div className="relative" style={{ transform: `scale(${zoom})`, transformOrigin: "left center" }}>
+                <div className="relative overflow-hidden rounded-2xl border border-white/[0.08] bg-black">
+                  <div style={{ transform: `scale(${zoom})`, transformOrigin: "left center" }}>
                     <video ref={videoARef} src={videoA ?? undefined} controls className="h-[420px] w-full bg-black object-contain" />
                     <Badge className="absolute left-3 top-3">Оригинал</Badge>
                   </div>
-                  <div className="relative" style={{ transform: `scale(${zoom})`, transformOrigin: "right center" }}>
-                    <video ref={videoBRef} src={videoB ?? undefined} controls className="h-[420px] w-full bg-black object-contain" />
-                    <Badge tone="emerald" className="absolute right-3 top-3">После</Badge>
+                  <div
+                    className="absolute inset-0"
+                    style={{ clipPath: `inset(0 ${100 - divider}% 0 0)`, transform: `scale(${zoom})`, transformOrigin: "left center" }}
+                  >
+                    <video ref={videoBRef} src={videoB ?? undefined} muted className="pointer-events-none h-[420px] w-full bg-black object-contain" />
+                    <Badge tone="emerald" className="absolute left-3 bottom-3">После</Badge>
                   </div>
-                  <div className="pointer-events-none absolute inset-y-0 left-1/2 w-px bg-gradient-to-b from-transparent via-emerald-400/60 to-transparent" style={{ transform: `translateX(${(divider - 50) * 4}px)` }} />
+                  <div className="pointer-events-none absolute inset-y-0 w-px bg-emerald-400/70" style={{ left: `${divider}%` }} />
                   <input type="range" min={0} max={100} value={divider} onChange={(e) => setDivider(Number(e.target.value))} className="absolute inset-x-4 bottom-3 z-10 opacity-30 hover:opacity-100" />
                 </div>
                 <Card className="p-4">
@@ -760,16 +921,18 @@ export default function App() {
                 </Card>
 
                 <Card className="p-5">
-                  <SectionTitle title="Матрица кодеков" subtitle="Реальный вывод ffmpeg -encoders" right={<Button size="sm" variant="ghost" onClick={checkEncoders}><RotateCcw size={13} /> Проверить</Button>} />
+                  <SectionTitle title="Матрица кодеков" subtitle="Реальные null-тесты энкодеров ffmpeg" right={<Button size="sm" variant="ghost" onClick={checkEncoders}><RotateCcw size={13} /> Проверить</Button>} />
                   <div className="grid grid-cols-2 gap-2">
-                    {[
-                      ["AV1", encoderFlags.av1], ["HEVC", encoderFlags.hevc], ["H.264", encoderFlags.h264], ["NVENC", encoderFlags.nvenc], ["Vulkan", encoderFlags.vulkan],
-                    ].map(([name, ok]) => (
-                      <div key={String(name)} className="flex items-center justify-between rounded-xl border border-white/[0.06] bg-white/[0.02] px-3 py-2">
-                        <span className="text-xs text-zinc-300">{name}</span>
-                        {ok ? <CircleCheck size={15} className="text-emerald-400" /> : <CircleX size={15} className="text-zinc-600" />}
+                    {codecMatrix.map((c) => (
+                      <div key={c.name} className="flex items-center justify-between gap-2 rounded-xl border border-white/[0.06] bg-white/[0.02] px-3 py-2">
+                        <div className="min-w-0">
+                          <div className="truncate text-xs text-zinc-200">{c.name}</div>
+                          <div className="truncate text-[10px] text-zinc-500">{c.note}</div>
+                        </div>
+                        {c.available ? <CircleCheck size={15} className="shrink-0 text-emerald-400" /> : <CircleX size={15} className="shrink-0 text-zinc-600" />}
                       </div>
                     ))}
+                    {!codecMatrix.length && <div className="col-span-2 text-xs text-zinc-600">Проверка энкодеров…</div>}
                   </div>
                   {encoders && <pre className="mt-3 max-h-32 overflow-auto rounded-lg bg-black/40 p-2 font-mono text-[9px] text-zinc-600">{encoders.slice(0, 3000)}</pre>}
                 </Card>
@@ -789,7 +952,7 @@ export default function App() {
                 </Card>
 
                 <Card className="p-5">
-                  <SectionTitle title="Паспорт системы" subtitle="WMI / vulkaninfo" right={<Cpu size={16} className="text-emerald-400" />} />
+                  <SectionTitle title="Паспорт системы" subtitle="sysinfo · nvidia-smi · vulkaninfo" right={<Cpu size={16} className="text-emerald-400" />} />
                   <div className="space-y-2 text-xs">
                     {[
                       ["ОС", system?.os], ["CPU", system?.cpu], ["RAM", system?.ram_gb ? `${system.ram_gb} GB` : undefined],
@@ -880,7 +1043,6 @@ export default function App() {
         <div className="fixed bottom-5 left-1/2 z-30 w-[min(1180px,calc(100%-2.5rem))] -translate-x-1/2">
           <motion.div layout className="rounded-2xl border border-white/[0.08] bg-zinc-900/85 p-3 shadow-[0_24px_80px_rgba(0,0,0,0.6)] backdrop-blur-2xl">
             <div className="flex flex-wrap items-center gap-2">
-              <Select value={settings.mode} onChange={(e) => set("mode", e.target.value as Settings["mode"])} className="w-auto min-w-[130px] pl-3 pr-8 whitespace-nowrap"><option value="compress">Только сжатие</option><option value="rife">RIFE + Сжатие</option></Select>
               <Select value={settings.codec} onChange={(e) => set("codec", e.target.value)} className="w-auto min-w-[130px] pl-3 pr-8 whitespace-nowrap"><option value="auto">AV1/HEVC Auto</option><option value="av1">AV1</option><option value="hevc">HEVC</option><option value="h264">H.264</option><option value="vvc">VVC</option></Select>
               <Select value={settings.fps} onChange={(e) => set("fps", e.target.value)} className="w-auto min-w-[130px] pl-3 pr-8 whitespace-nowrap"><option value="original">Исходный</option><option value="60">60</option><option value="120">120</option><option value="2x">2x</option><option value="3x">3x</option></Select>
               <Select value={settings.profile} onChange={(e) => set("profile", e.target.value)} className="w-auto min-w-[130px] pl-3 pr-8 whitespace-nowrap"><option value="compact">Compact</option><option value="balanced">Balanced</option><option value="quality">Quality</option></Select>
@@ -894,11 +1056,13 @@ export default function App() {
                 <motion.div initial={{ height: 0, opacity: 0 }} animate={{ height: "auto", opacity: 1 }} exit={{ height: 0, opacity: 0 }} className="overflow-hidden">
                   <div className="mt-3 grid grid-cols-6 gap-3 border-t border-white/[0.06] pt-3">
                     <Field label="CRF / CQ"><Input type="number" value={settings.crf} onChange={(e) => set("crf", Number(e.target.value))} /></Field>
-                    <Field label="Цель, МБ"><Input type="number" value={settings.targetSize} onChange={(e) => set("targetSize", Number(e.target.value))} /></Field>
                     <Field label="Аудио"><Select value={settings.audio} onChange={(e) => set("audio", e.target.value)} className="w-full"><option value="copy">Копировать</option><option value="aac">AAC 192k</option><option value="opus">Opus 128k</option></Select></Field>
                     <Field label="Масштаб"><Select value={settings.scale} onChange={(e) => set("scale", e.target.value)} className="w-full"><option value="original">Оригинал</option><option value="3840x2160">4K</option><option value="2560x1440">2K</option><option value="1920x1080">1080p</option><option value="1280x720">720p</option></Select></Field>
                     <Field label="После завершения"><Select value={settings.afterComplete} onChange={(e) => set("afterComplete", e.target.value)} className="w-full"><option value="none">Ничего</option><option value="folder">Открыть папку</option><option value="sound">Звуковой сигнал</option></Select></Field>
-                    <div className="col-span-3 flex items-end"><Button variant="outline" size="md" onClick={savePreset} className="w-full"><Plus size={14} /> Сохранить пресет</Button></div>
+                    <div className="col-span-2 flex items-end gap-2">
+                      <Input placeholder="Имя пресета" value={presetName} onChange={(e) => setPresetName(e.target.value)} />
+                      <Button variant="outline" size="md" onClick={savePreset} disabled={!presetName.trim()} className="shrink-0"><Plus size={14} /> Сохранить</Button>
+                    </div>
                   </div>
                 </motion.div>
               )}
