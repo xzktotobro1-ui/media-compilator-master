@@ -1,22 +1,31 @@
-# NOTICE — сторонние компоненты
+# NOTICE — RTX Media Master v4.2.0
 
-RTX Media Master распространяется с рядом внешних бинарных зависимостей. Они **не включаются в исходный репозиторий**, но попадают в MSI/PyInstaller-сборку.
+RTX Media Master is distributed as a Tauri 2 desktop application for Windows.
+The repository contains source code only. Runtime binaries and model files are
+prepared locally under `rtx-media-master/src-tauri/binaries/` and are bundled
+into the NSIS installer at build time.
 
-| Компонент | Лицензия | Примечание |
-|---|---|---|
-| FFmpeg / ffprobe | LGPL 2.1+ или GPL 2+ в зависимости от конфигурации | Сборка с libx264/libx265/libsvtav1 подпадает под GPL. Предоставьте исходники или ссылку на них при публичном распространении. |
-| libx264 | GPL v2+ | H.264-кодирование |
-| libx265 | GPL v2+ | HEVC-кодирование |
-| libsvtav1 | BSD-2-Clause | AV1-кодирование |
-| rife-ncnn-vulkan | MIT | Интерполяция RIFE |
-| ncnn | BSD-3-Clause | Backend нейросети |
-| Python 3.11 | PSF License | Встроен в CLI-движок `rtx_engine.exe` |
-| .NET 8 / WPF | MIT License | Графический интерфейс `RTX_Media_Master_v3.exe` |
-| CommunityToolkit.Mvvm | MIT License | MVVM-паттерн и команды в GUI |
-| Ookii.Dialogs.Wpf | MIT License | Диалог выбора папки |
-| PyInstaller | GPL v2 + bootloader exception | Упаковщик CLI-движка |
-| NVIDIA TensorRT | Proprietary | Только для диагностики |
+The application is released under the MIT License (see `LICENSE`). Third-party
+components retain their own licenses.
 
-WiX Toolset используется только для создания MSI; согласно условиям WiX, созданные MSI не являются производными от WiX и не наследуют его лицензию. WiX 7 требует принятия OSMF EULA для организаций с выручкой выше порога; исходный код остаётся свободным.
+| Component | License | Notes |
+| --- | --- | --- |
+| FFmpeg | LGPL 2.1+ / GPL 2+ | Build distributed with the installer; license depends on enabled components |
+| libx264 | GPL v2+ | Software H.264 encoder |
+| libx265 | GPL v2+ | Software HEVC encoder |
+| libsvtav1 | BSD-2-Clause | Software AV1 encoder |
+| libvvenc | BSD-2-Clause | Software VVC encoder |
+| rife-ncnn-vulkan | MIT | RIFE frame interpolation CLI |
+| ncnn | BSD-3-Clause | Vulkan inference runtime used by RIFE and Real-ESRGAN |
+| Real-ESRGAN | BSD-3-Clause | AI upscaling CLI and models |
+| whisper.cpp | MIT | Whisper.cpp CLI and GGML models |
+| ggml | MIT | Tensor library used by whisper.cpp |
+| Tauri 2 | MIT / Apache-2.0 | Desktop application framework |
+| Rust standard library | MIT / Apache-2.0 | Native orchestration code |
+| React | MIT | Frontend library |
+| Tailwind CSS | MIT | Styling framework |
 
-Если вы публикуете MSI, приложите этот файл и соответствующие исходники GPL-компонентов (или ссылку на официальные исходники с патчами).
+The NSIS installer places executables and models next to `rtx-media-master.exe`
+in `bin/`, `engine/` and `models/`. If you redistribute a build containing
+GPL-licensed FFmpeg components, comply with their license terms and provide the
+corresponding source offer.

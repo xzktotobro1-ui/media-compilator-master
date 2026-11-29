@@ -1,90 +1,77 @@
-﻿# История изменений
+﻿# Changelog / История изменений
 
-Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/), версии следуют [Semantic Versioning](https://semver.org/lang/ru/).
+[English](#english) | [Русский](#русский)
 
-## [4.2.0] — Novator Edition, этапы 1–6
+All notable changes are documented here. Versions follow [Semantic Versioning](https://semver.org/).
 
-### Добавлено
-- Режим целевого размера в док-баре: пресеты 8/10/25/50/100 МБ и ручной ввод. Битрейт считается нативно в Rust: `(TargetBytes*8/Duration) - аудио - 2,5% оверхеда`.
-- Двухпроходное кодирование для `libx264`/`libx265` (`-passlogfile`) и строгий VBV (`-maxrate`/`-bufsize`) для остальных энкодеров, включая NVENC, AV1 и VVC.
-- VMAF в студии сравнения: фильтр проверяется реальным `ffmpeg -filters`, результат парсится из stderr `ffmpeg`.
-- `probe_color`: цветовые теги берутся из реального `ffprobe`; при включённом HDR→SDR цепочка `zscale → tonemap=hable → zscale` применяется только при наличии фильтров.
-- Отображение вычисленного видео/аудио/оверхед битрейта в панели Pro Studio.
-- **Этап 2:** вкладка «AI Апскейл» с Real-ESRGAN (2x/3x/4x, tile-size, png/jpg/webp) и RIFE (2x/3x/4x); сканер реальных моделей `models/` с размером на диске; конвейер FFmpeg → CLI → FFmpeg с сохранением аудио, субтитров и глав.
-- **Этап 3:** вкладка «Субтитры» с whisper.cpp: 11 языков, режимы `.srt` / softsub / hardsub, аудиокодек (Copy/AAC/Opus/FLAC), битрейт, каналы, `loudnorm -14 LUFS`, `afftdn`/`arnndn`, редактирование заголовка и размера/цвета шрифта. WAV 16 кГц моно и прогресс из `progress = N%`.
-- **Этап 4:** вкладка «Таймлайн»: обрезка In/Out со stream copy при отсутствии фильтров, авто-кадрирование через реальный `cropdetect` в четырёх точках ролика, поворот/отражение, масштаб до 720p/1080p/1440p/4K, GIF через `palettegen`/`paletteuse` и анимированный WebP через `libwebp_anim`. Действия после очереди «Сон» и «Выключение» выполняются реальными системными командами только после полной обработки очереди.
-- **Этап 5:** переключатель RU/EN в шапке; весь интерфейс переведён, язык сохраняется в `localStorage`. Диагностика дополнена реальными проверками `realesrgan-ncnn-vulkan`, `whisper-cli`, фильтров `libvmaf`/`libplacebo` и сканером всех моделей `models/` с точным размером на диске.
-- **Этап 6:** версия приложения обновлена до 4.2.0. Добавлена вкладка «О программе»: логотип, стек, автор `xzktotobro1-ui`, кликабельные ссылки GitHub/Releases/Issues/CHANGELOG через `tauri-plugin-opener`, полный текст MIT License с кнопкой копирования и перечень лицензий третьих лиц из `NOTICE.md`.
+---
 
-### Исправлено
-- Вместо несуществующей опции `-passlogdir` используется `-passlogfile`; временные файлы проходов удаляются после завершения.
+<a id="english"></a>
 
-## [4.1.1] — Novator Edition, аудит и исправления
+## English
 
-### Исправлено
-- **Критично:** штатное кодирование падало с кодом 2 из-за несовместимого `zscale` в движке. Приложение теперь передаёт `--no-color-metadata`; HEVC/H.264/AV1/VVC/auto/RIFE/апскейл проверены реальным рендером — все завершаются успешно.
-- Прогресс, скорость и ETA теперь берутся из фактических процентов вывода движка; Журнал показывает поток в реальном времени (`PYTHONUNBUFFERED=1`).
-- Метрики SSIM/PSNR заработали: исправлены имена фильтров `ffmpeg` и регистронезависимый разбор вывода.
-- Матрица кодеков использует реальные null-тесты; VVC проверяется как `libvvenc`; AV1-аппаратный на RTX 3050 честно помечается недоступным.
-- Студия сравнения: метрики получают реальные пути к файлам, второй поток больше не глушит первый, покадровая перемотка использует настоящий FPS.
-- Очередь обрабатывает все файлы последовательно; отмена больше не перезаписывает статус ошибкой; результат не перезаписывает исходник при том же каталоге.
-- Watch Folder автоматически добавляет найденные видео в очередь; drag & drop реально работает.
-- Утечки потоков HTTP-сервера и watcher'а устранены; код завершения больше не отображается как `u32::MAX`.
-- Убраны нереализованные настройки и обещания в документации; шаблонные `index.html`, README и метаданные Cargo заменены.
+### 4.2.0 — Novator Edition (international release)
 
-### Изменено
-- Новая иконка приложения: все PNG/ICO/ICNS-ресурсы Tauri и legacy `installer/app_icon.ico` перегенерированы из единого бренд-файла `docs/branding/app-icon.png`; логотип в шапке самого приложения использует тот же файл `src/assets/logo.png`.
-- Оформление репозитория: центрированная шапка README с логотипом, ссылками и реальными бейджами; скриншоты встроены прямо в описание; добавлены `SECURITY.md` и `docs/social-preview.png`. Скриншоты и social preview обновлены под новый логотип; скриншоты пересняты строго по клиентской области окна, без кусков рабочего стола.
+**Added**
 
-### Проверено
-- `npm run build`, `cargo check`, `npm run tauri build` — без ошибок.
-- Инсталлятор тихо установлен: `bin/`, `engine/`, `models/`, `rtx-media-master.exe` на месте; при запуске нет консольных окон.
+- **Native Rust pipeline.** All encoding, probing, telemetry and AI orchestration live in `src-tauri`; there is no runtime dependency on a legacy Python script.
+- **Target Size mode.** Presets for 8/10/25/50/100 MB plus a manual value. The bitrate formula subtracts the audio track and 2.5% container overhead. H.264/HEVC use real two-pass encoding; AV1/VVC/NVENC use strict VBV caps (`-maxrate`/`-bufsize`).
+- **Quality measurement.** SSIM and PSNR plus real VMAF when `libvmaf` is available in the installed FFmpeg. Availability is checked with `ffmpeg -filters`.
+- **Honest color handling.** Color primaries, transfer, matrix and range are read from `ffprobe`. HDR→SDR tone mapping with `tonemap=hable` is applied only when the required filters are present.
+- **AI Upscale tab.** Real-ESRGAN 2x/3x/4x with real models (`realesr-animevideov3`, `realesrgan-x4plus`, `realesrgan-x4plus-anime`), configurable tile size, PNG/JPG/WEBP frame format, and FFmpeg frame extraction → AI → reassembly that preserves audio, subtitles, metadata and chapters.
+- **RIFE model scanner.** Automatically discovers all installed RIFE models, shows real on-disk sizes, and supports 2x/3x/4x interpolation through the real `rife-ncnn-vulkan` CLI.
+- **Subtitles tab.** Whisper.cpp transcription with 11 languages, three output modes: sidecar `.srt`, soft-sub mux without video re-encode, and hardsub with configurable font size/color. Audio codec (Copy/AAC/Opus/FLAC), bitrate, channels, `loudnorm` at −14 LUFS, `afftdn`/`arnndn` denoise and title-tag editing are supported.
+- **Timeline tab.** Trim In/Out with stream copy when no filters are active, real FFmpeg `cropdetect` auto-crop at four timestamps, rotate/flip, resolution presets, optimized GIF via `palettegen`/`paletteuse`, and animated WebP via `libwebp_anim`.
+- **After-queue actions.** Open result folder, sound signal, sleep and shutdown. System actions run only after the entire queue has been processed.
+- **RU/EN localization.** A header toggle translates every tab, dialog, stage, preset and notification instantly; the choice is persisted.
+- **Extended diagnostics.** Real checks of Real-ESRGAN and Whisper CLI availability, FFmpeg filters (`libvmaf`, `libplacebo`, `tonemap`, `zscale`), and a scanner of all models with exact byte sizes.
+- **About & Licenses tab.** Application logo, version, technology stack, author, clickable GitHub/Releases/Issues/Changelog links, full MIT license text with a copy button, and third-party attributions from `NOTICE.md`.
 
-## [4.1.0] — Novator Edition
+**Fixed**
 
-### Исправлено (финальный хотфикс)
-- Все внешние процессы запускаются с `CREATE_NO_WINDOW`: больше нет мигающих чёрных консольных окон.
-- `powershell.exe` полностью убран: паспорт системы строится нативным крейтом `sysinfo` и прямым `nvidia-smi`.
-- Проверки железа, кодеков и телеметрия выполняются в фоне через `tokio::spawn_blocking` — окно открывается мгновенно.
-- Установщик разворачивает структуру `bin/`, `engine/` и `models/` рядом с `rtx-media-master.exe`; Rust ищет бинарники относительно каталога exe.
-- Капсула GPU ограничена `max-w-[210px]`, кнопки управления окном всегда видны; отступы вкладок и селектов подправлены.
+- The default encode path no longer fails on common SDR inputs; color handling is chosen from real media metadata.
+- Progress, speed and ETA are parsed from the actual stdout/stderr of running processes; cancel kills the whole child-process tree and removes temporary files.
+- The header with nine tabs is horizontally scrollable and no longer overlaps the brand, GPU capsule or window controls.
+- Every child process is created with `CREATE_NO_WINDOW` on Windows, so no console windows appear.
 
-### Добавлено
-- Полный переход GUI на **Tauri v2 + React + TypeScript + Tailwind CSS + Shadcn UI + Framer Motion + Lucide React** вместо WPF.
-- Пять вкладок: «Очередь и Сжатие», «Студия сравнения До / После», «Диагностика и Железо», «Пресеты и Автоматизация», «Журнал и CLI».
-- Кастомный заголовок Windows 11 без системной рамки, Mica/acrylic-эффект, бейдж `NOVATOR EDITION v4.1`, прогресс в панели задач и системные уведомления.
-- Реальная телеметрия GPU через `nvidia-smi` с честным `N/A`, когда датчик недоступен; живые спарклайны по истории опросов.
-- Реальные метаданные `ffprobe`, матрица кодеков из `ffmpeg -encoders`, паспорт системы через CIM/vulkaninfo.
-- Локальный HTTP-сервер с поддержкой `Range`/`206 Partial Content` и токеном для плавного стриминга 4K/120fps в WebView2.
-- Синхронный comparitor: шторка, зум 100–400%, покадровая перемотка, скорость, объективные метрики SSIM/PSNR через `ffmpeg`.
-- Watch Folder на базе `notify`: новые видеофайлы автоматически попадают в очередь.
-- Расчёт целевого битрейта по реальной длительности и аудиодорожкам; мини-таймлайн обрезки `--ss`/`--to`; тест 5 секунд.
-- NSIS-установщик `setup.exe` с выбором папки, ярлыками и опциональной интеграцией в контекстное меню Windows.
+### Previous releases
 
-### Изменено
-- Движок поставляется как headless sidecar `rtx_engine` вместе с `ffmpeg`/`ffprobe` и runtime-библиотеками; SPA общается с Rust-командами через IPC.
-- Палитра: фон `#09090B`, стеклянные карточки `#111114`/`#18181C`, акцент RTX Emerald → Cyan, Inter + JetBrains Mono с `tabular-nums`.
-- Журнал сокращён до реального потока `engine-log` с фильтрами ALL/INFO/WARN/ERROR, поиском, экспортом `.txt` и копированием CLI-команды.
+- **4.1.1** — corrected the default encode path, live progress and journal, SSIM/PSNR parsing, real encoder null-tests (`libvvenc` for VVC), comparison studio fixes, sequential queue processing, Watch Folder auto-add, thread/watcher leak fixes, new icon and repository styling.
+- **4.1.0** — Tauri v2 + React + TypeScript + Tailwind v4 migration, five studio tabs, real `nvidia-smi`/`ffprobe` telemetry, local HTTP video server with Range support, NSIS installer layout `bin/`/`engine/`/`models/`, no mock data.
+- **4.0.0** — legacy desktop application with an external encoder sidecar. Superseded by the native Tauri/Rust pipeline.
 
-### Исправлено
-- Стили Tailwind v4 загружались некорректно из-за старых директив v3 — переход на `@import "tailwindcss"`.
-- Удалены все неработающие и моковые элементы управления: выдуманные значения GPU, фейковый прогресс, неподдерживаемые флаги encodes/audio/action.
-- Сборка `setup.exe` включает реальные sidecar-бинарники `rtx_engine`, `ffmpeg`, `ffprobe`, `rife-ncnn-vulkan`, а также `_internal/`, `models/` и `vcomp140.dll` из релиза v3.5 — рядом с `rtx-media-master.exe`.
-- Подправлена шапка: уменьшены горизонтальные отступы кнопок вкладок, GPU-капсула ограничена `max-w-[220px] truncate`, кнопки управления окном всегда видимы.
-- В выпадающих списках док-бара добавлен `pr-7`, текст больше не перекрывается стрелкой.
+---
 
-## [4.0.0] — 2026-11-28
+<a id="русский"></a>
 
-### Добавлено
-- Новый интерфейс на **C# / .NET 8 / WPF** вместо Tkinter: собственный заголовок, капсула GPU, стеклянные карточки, градиент RTX Green → Cyan, Mica/акрил.
-- Очередь с Drag & Drop, поиском, асинхронными миниатюрами, метаданными `ffprobe`, бейджем VFR и стадиями прогресса.
-- Тест 5 секунд с реальным превью-рендером и диалогом сравнения «До / После».
-- Менеджер пресетов, действие после завершения и пили-переключатели FPS/пресета/кодека/Enhance.
-- Фоновая диагностика GPU, радиальный индикатор, полоса VRAM, спарклайны и таблица компонентов через `nvidia-smi`.
-- Журнал с подсветкой INFO/WARNING/ERROR, поиском, экспортом `.txt`, копированием CLI-команды и проверкой `ffprobe`.
-- Диалог «О программе» с версией, автором, GitHub, MIT, NOTICE.md и проверкой обновлений через GitHub Releases.
+## Русский
 
-### Изменено
-- Вычисления вынесены в отдельный headless-процесс `rtx_engine.exe` (PyInstaller); при отсутствии GUI запускал `python -u rtx_media_master_v35.py`.
-- Сборка переведена на `Microsoft.NET.Sdk`; `build.ps1` поддерживает переиспользование готовых сборок.
-- Улучшена обработка ошибок, потокобезопасность UI и маршалинг событий движка в UI-поток.
+### 4.2.0 — Novator Edition (международный релиз)
+
+**Добавлено**
+
+- **Нативный Rust-пайплайн.** Кодирование, анализ медиа, телеметрия и запуск ИИ-инструментов полностью реализованы в `src-tauri`; приложение не зависит от устаревшего Python-скрипта.
+- **Режим Target Size.** Пресеты 8/10/25/50/100 МБ и ручное значение. Формула битрейта учитывает аудиодорожку и 2,5% служебных данных контейнера. H.264/HEVC кодируются в два прохода; AV1/VVC и NVENC используют жёсткие ограничения VBV (`-maxrate`/`-bufsize`).
+- **Замер качества.** SSIM, PSNR и настоящий VMAF, если `libvmaf` присутствует в установленном FFmpeg. Доступность проверяется через `ffmpeg -filters`.
+- **Честная работа с цветом.** Первичные цвета, передаточная функция, матрица и диапазон читаются из `ffprobe`. Тонмаппинг HDR→SDR через `tonemap=hable` включается только при наличии нужных фильтров.
+- **Вкладка «AI Апскейл».** Real-ESRGAN 2x/3x/4x с реальными моделями (`realesr-animevideov3`, `realesrgan-x4plus`, `realesrgan-x4plus-anime`), размер тайла, формат кадров PNG/JPG/WEBP и конвейер FFmpeg → CLI → сборка с сохранением аудио, субтитров, метаданных и глав.
+- **Сканер RIFE-моделей.** Автоматически находит все установленные модели RIFE, показывает реальный размер на диске и поддерживает интерполяцию 2x/3x/4x через настоящий CLI `rife-ncnn-vulkan`.
+- **Вкладка «Субтитры».** Распознавание Whisper.cpp на 11 языках и три режима: файл `.srt` рядом с видео, мягкое встраивание без перекодирования видео и жёсткое встраивание с настройкой размера/цвета шрифта. Аудиокодек (Copy/AAC/Opus/FLAC), битрейт, каналы, `loudnorm` −14 LUFS, шумоподавление `afftdn`/`arnndn` и редактирование заголовка.
+- **Вкладка «Таймлайн».** Обрезка In/Out со stream copy при отсутствии фильтров, авто-кадрирование реальным `cropdetect` в четырёх точках, поворот/отражение, пресеты разрешения, оптимизированный GIF через `palettegen`/`paletteuse` и анимированный WebP через `libwebp_anim`.
+- **Действия после очереди.** Открыть папку результата, звуковой сигнал, сон и выключение. Системные действия выполняются только после полной обработки очереди.
+- **Локализация RU/EN.** Переключатель в шапке мгновенно переводит все вкладки, диалоги, стадии, пресеты и уведомления; выбор сохраняется.
+- **Расширенная диагностика.** Реальные проверки наличия Real-ESRGAN и Whisper CLI, фильтров FFmpeg (`libvmaf`, `libplacebo`, `tonemap`, `zscale`) и сканер всех моделей с точным размером в байтах.
+- **Раздел «О программе».** Логотип, версия, стек технологий, автор, кликабельные ссылки GitHub/Releases/Issues/CHANGELOG, полный текст MIT с кнопкой копирования и сторонние лицензии из `NOTICE.md`.
+
+**Исправлено**
+
+- Штатное кодирование больше не падает на обычных SDR-роликах: обработка цвета определяется из реальных метаданных файла.
+- Прогресс, скорость и ETA берутся из фактического вывода запущенных процессов; отмена завершает всё дерево процессов и удаляет временные файлы.
+- Шапка с девятью вкладками прокручивается по горизонтали и больше не перекрывает бренд, GPU-капсулу и кнопки окна.
+- Все дочерние процессы на Windows создаются с `CREATE_NO_WINDOW` — чёрные консольные окна не появляются.
+
+### Предыдущие версии
+
+- **4.1.1** — исправлен штатный путь кодирования, прогресс и Журнал, разбор SSIM/PSNR, реальные null-тесты энкодеров (`libvvenc` для VVC), студия сравнения, последовательная очередь, авто-добавление Watch Folder, утечки потоков, новая иконка и оформление репозитория.
+- **4.1.0** — переход на Tauri v2 + React + TypeScript + Tailwind v4, пять вкладок, реальная телеметрия `nvidia-smi`/`ffprobe`, локальный HTTP-сервер с Range, NSIS-установщик со структурой `bin/`/`engine/`/`models/`, без фейковых данных.
+- **4.0.0** — устаревшее настольное приложение с внешним энкодером; заменено нативным пайплайном Tauri/Rust.

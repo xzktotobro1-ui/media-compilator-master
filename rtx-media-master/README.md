@@ -2,17 +2,21 @@
   <img src="../docs/branding/app-icon.png" alt="RTX Media Master" width="120" />
 </p>
 
-# RTX Media Master v4.1 — Novator Edition
+# RTX Media Master v4.2.0 — Novator Edition
 
-Десктопная студия перекодирования видео на Tauri v2 + React + TypeScript. Тяжёлую работу выполняет headless-движок `rtx_engine` (Python/PyInstaller) вместе с `ffmpeg`, `ffprobe` и `rife-ncnn-vulkan`.
+Десктопная студия видео на **Tauri 2 + React 19 + TypeScript + Rust**. Оркестрация процессов, мониторинг и вызовы инструментов реализованы нативно в `src-tauri` — без dependence on legacy Python-скриптов.
 
 ## Что внутри
 
-- **Очередь** — Drag & Drop видеофайлов, метаданные из `ffprobe`, VFR-бейдж, обрезка, тест 5 секунд, последовательная обработка.
-- **Сравнение** — два локальных видеопотока через встроенный HTTP-сервер с Range-запросами, шторка, зум, покадровая перемотка, SSIM/PSNR через `ffmpeg`.
-- **Диагностика** — GPU-телеметрия из `nvidia-smi`, реальные null-тесты энкодеров, статус компонентов, паспорт системы (`sysinfo`).
-- **Пресеты и Watch Folder** — пользовательские пресеты, импорт/экспорт JSON, авто-добавление новых файлов через `notify`.
-- **Журнал** — поток stdout/stderr движка, фильтры, поиск, экспорт, CLI-команда с реальными путями.
+- **Очередь** — drag & drop, метаданные из `ffprobe`, VFR-бейдж, Target Size (8/10/25/50/100 МБ или вручную), CRF/CQ, обрезка In/Out, последовательная обработка.
+- **Сравнение** — два локальных видеопотока, шторка, зум, покадровая перемотка, SSIM/PSNR/VMAF через `ffmpeg`.
+- **Диагностика** — GPU из `nvidia-smi`, реальные null-тесты энкодеров, проверки CLI/фильтров и сканер моделей с точным размером на диске.
+- **Пресеты и Watch Folder** — пользовательские пресеты, импорт/экспорт JSON, авто-добавление файлов через `notify`.
+- **AI Апскейл** — Real-ESRGAN 2x/3x/4x и интерполяция RIFE с реальными моделями из `models/`.
+- **Субтитры** — whisper.cpp, 11 языков, режимы `.srt` / софтсабы / хардсабы, аудио-кодеки и фильтры.
+- **Таймлайн** — Trim со stream copy, Auto-Crop через `cropdetect`, поворот/масштаб, GIF и WebP.
+- **О программе** — логотип, стек, автор, ссылки на GitHub, MIT-лицензия и NOTICE.
+- RU/EN-переключатель в шапке переводит весь интерфейс мгновенно.
 
 ## Разработка
 
@@ -21,30 +25,33 @@ npm install
 npm run tauri dev
 ```
 
+Проверки перед PR:
+
+```powershell
+cargo check --manifest-path src-tauri/Cargo.toml
+npm.cmd run build
+```
+
 ## Сборка
 
 ```powershell
-npm run build
-npm run tauri build
+npm.cmd run build
+npm.cmd run tauri build
 ```
 
-Готовый установщик: `src-tauri/target/release/bundle/nsis/`.
+Инсталлятор: `src-tauri/target/release/bundle/nsis/RTX Media Master v4.2 — Novator Edition_4.2.0_x64-setup.exe`.
 
-## Runtime-раскладка
+## Размещение файлов после установки
 
-Рядом с `rtx-media-master.exe` установщик размещает:
+- `bin/` — `ffmpeg.exe`, `ffprobe.exe`, `rife-ncnn-vulkan.exe`, `realesrgan-ncnn-vulkan.exe`, `whisper-cli.exe`, DLL и `vcomp140.dll`;
+- `engine/` — `rtx_engine.exe` и `_internal/`;
+- `models/` — модели RIFE, Real-ESRGAN и GGML-модели Whisper.
 
-```
-bin/      ffmpeg.exe, ffprobe.exe, rife-ncnn-vulkan.exe, vcomp140.dll
-engine/   rtx_engine.exe, _internal/
-models/   rife-v4.6/
-```
+Rust ищет инструменты относительно каталога исполняемого файла. Все дочерние процессы запускаются с `CREATE_NO_WINDOW`.
 
-Rust ищет инструменты относительно каталога исполняемого файла.
+## Честные ограничения
 
-## Ограничения
-
-- `rtx_engine` всегда запускается с `--no-color-metadata`: встроенная zscale-цепочка падает на SDR-входе (`no path between colorspaces`).
-- VVC кодируется программным `libvvenc`; AV1 на RTX 3050 — программным `libsvtav1` (аппаратный `av1_nvenc` недоступен).
-- Сравнение в WebView2 надёжно для MP4/H.264; MKV/HEVC зависит от системных кодеков.
-- Исходник движка `../src/rtx_media_master_v35.py` повреждён (код без переводов строк), поэтому движок используется как готовый sidecar.
+- AV1 на RTX 3050 работает программно (`libsvtav1`), VVC — программный `libvvenc`;
+- WebView2 надёжно воспроизводит MP4/H.264, MKV/HEVC зависят от системных кодеков;
+- Target Size использует VBV/two-pass и может недобрать размер на простых сценах;
+- таймлайн не заменяет полноценный видеомонтаж.

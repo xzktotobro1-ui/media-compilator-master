@@ -1,51 +1,67 @@
-# Сборка RTX Media Master v4
+# Сборка из исходников (v4.2.0)
+
+RTX Media Master — приложение на **Tauri 2 + React 19 + TypeScript + Rust**. Вся оркестрация обработки видео выполняется нативным Rust-кодом в `src-tauri`; внешние утилиты запускаются как дочерние процессы без консольных окон.
 
 ## Требования
 
-- Windows 10/11 x64
-- .NET SDK 8.0 (для WPF-интерфейса)
-- Python 3.11 (только для сборки CLI-движка; пользователю не нужен)
-- PyInstaller 6.x
-- WiX Toolset 7 (`dotnet tool install --global wix`, расширение `WixToolset.UI.wixext`)
-- Бинарные зависимости в `_assets_backup`: `ffmpeg.exe`, `ffprobe.exe`, `rife-ncnn-vulkan.exe`, `vcomp140.dll`, `models/`
+- Windows 10/11 (x64).
+- Node.js 22+ и npm.
+- Rust toolchain (stable) через [rustup](https://rustup.rs/).
+- WebView2 Runtime (обычно уже установлен в Windows 11).
+- Git.
+- Tauri самостоятельно подготовит makensis при первой сборке NSIS-бандла.
 
-## Шаги
+## Локальные ресурсы
 
-1. Соберите WPF-интерфейс:
-   `dotnet build src/Gui/RTX_Media_Master_v3.csproj -c Release -o dist_new/RTX_Media_Master_v3`
-2. Скопируйте `src/rtx_media_master_v35.py` и `src/rtx_engine.spec` в корень проекта сборки.
-3. Проверьте синтаксис: `python -m py_compile rtx_media_master_v35.py`.
-4. Соберите headless-движок:
-   `pyinstaller rtx_engine.spec --noconfirm --clean --distpath dist_new`
-5. Скопируйте содержимое `_assets_backup` в `dist_new/RTX_Media_Master_v3` (кроме ненужных логов).
-6. Скопируйте `installer/generate_wxs.py` и `installer/app_icon.ico` в корень проекта сборки.
-7. Сгенерируйте WiX-источник: `python installer/generate_wxs.py` (версия MSI — `4.0.0`).
-8. Соберите MSI: `wix build -ext WixToolset.UI.wixext installer/Package.wxs -o RTX_Media_Master_v3.msi`.
-   Если WiX 7 требует EULA: `wix eula accept wix7`.
-9. Проверьте: `wix msi validate RTX_Media_Master_v3.msi`, тихая установка
-   `msiexec /i RTX_Media_Master_v3.msi /quiet /norestart`, запуск exe из
-   `C:\Program Files (x86)\RTX Media Master`, затем удаление
-   `msiexec /x RTX_Media_Master_v3.msi /quiet /norestart`.
+Исполняемые файлы и модели не хранятся в Git. Перед сборкой положите их в `rtx-media-master/src-tauri/binaries/`:
 
-Локальный скрипт `build.ps1` автоматизирует все шаги:
+- `ffmpeg-x86_64-pc-windows-msvc.exe`, `ffprobe-x86_64-pc-windows-msvc.exe`
+- `rife-ncnn-vulkan-x86_64-pc-windows-msvc.exe`
+- `realesrgan-ncnn-vulkan-x86_64-pc-windows-msvc.exe`
+- `whisper-cli.exe` и DLL-библиотеки whisper.cpp
+- `rtx_engine-x86_64-pc-windows-msvc.exe` и его `_internal/`
+- `models/` с моделями RIFE, Real-ESRGAN и GGML-моделями Whisper
+
+При сборке `tauri.conf.json` раскладывает их по категориям `bin/`, `engine/`, `models/` рядом с `rtx-media-master.exe`.
+
+## Разработка
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File build.ps1
-# переиспользовать готовые сборки:
-powershell -ExecutionPolicy Bypass -File build.ps1 -SkipDotNet -SkipPyInstaller
+cd rtx-media-master
+npm install
+npm run tauri dev
 ```
 
-## Структура дистрибутива
+## Продукционная сборка
 
-- `RTX_Media_Master_v3.exe` — WPF-интерфейс (главное приложение).
-- `rtx_engine.exe` — CLI-движок, который GUI запускает с `--no-progress`.
-- `ffmpeg.exe`, `ffprobe.exe`, `rife-ncnn-vulkan.exe`, `models/` — зависимости пайплайна.
+```powershell
+cd rtx-media-master
+npm run build
+npm run tauri build
+```
 
-Если `rtx_engine.exe` отсутствует, GUI автоматически запускает
-`python -u rtx_media_master_v35.py` (требует установленный Python).
+Готовый установщик появится по пути:
 
-## Особенности установщика
+```
+rtx-media-master/src-tauri/target/release/bundle/nsis/RTX Media Master v4.2 — Novator Edition_4.2.0_x64-setup.exe
+```
 
-MSI использует `WixToolset.UI.wixext`, диалог выбора папки (`WixUI_InstallDir`),
-высокое сжатие CAB (`CompressionLevel=high`) и настоящий текст MIT License в
-`WixUILicenseRtf` вместо Lorem ipsum.
+Проверка перед коммитом:
+
+```powershell
+cd rtx-media-master/src-tauri
+cargo check
+cd ..
+npm run build
+```
+
+## Структура установки
+
+```
+rtx-media-master.exe
+bin\      ffmpeg.exe, ffprobe.exe, rife-ncnn-vulkan.exe, realesrgan-ncnn-vulkan.exe, whisper-cli.exe, DLL
+engine\   rtx_engine.exe, _internal\
+models\   RIFE, Real-ESRGAN, GGML-модели Whisper
+```
+
+Все проверки (GPU, энкодеры, модели, фильтры) выполняются реальными системными вызовами. Если компонент отсутствует, интерфейс честно показывает `N/A` или `не найден`.
