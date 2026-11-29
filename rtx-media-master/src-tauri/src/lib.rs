@@ -1,5 +1,5 @@
 use notify::{Config, RecommendedWatcher, RecursiveMode, Watcher};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::ffi::OsStr;
@@ -9,8 +9,9 @@ use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::{SystemTime, UNIX_EPOCH};
 use sysinfo::System;
 use tauri::{AppHandle, Emitter};
 use tokio::task;
@@ -366,6 +367,14 @@ fn cleanup_temp_clip() {
     }
 }
 
+static PIPELINE_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+fn cleanup_pipeline_dir() {
+    if let Some(path) = PIPELINE_DIR.lock().unwrap().take() {
+        let _ = std::fs::remove_dir_all(path);
+    }
+}
+
 #[derive(Serialize, Clone)]
 pub struct ComponentStatus {
     pub name: String,
@@ -412,6 +421,23 @@ fn check_components_sync() -> Vec<ComponentStatus> {
         ("vcomp140.dll", vec![bin.join("vcomp140.dll"), root.join("vcomp140.dll")]),
         ("_internal", vec![engine.join("_internal"), root.join("_internal")]),
         ("rife-v4.6", vec![models.join("rife-v4.6"), root.join("models").join("rife-v4.6")]),
+        (
+            "realesrgan-ncnn-vulkan",
+            vec![
+                bin.join("realesrgan-ncnn-vulkan.exe"),
+                root.join("realesrgan-ncnn-vulkan-x86_64-pc-windows-msvc.exe"),
+            ],
+        ),
+        (
+            "whisper-cli",
+            vec![
+                bin.join("whisper-cli.exe"),
+                root.join("whisper-cli.exe"),
+                root.join("src-tauri").join("binaries").join("whisper-cli.exe"),
+            ],
+        ),
+        ("ggml-tiny.bin", vec![models.join("ggml-tiny.bin")]),
+        ("ggml-base.bin", vec![models.join("ggml-base.bin")]),
     ];
 
     for (name, candidates) in entries {
@@ -804,6 +830,7 @@ async fn run_engine(app: AppHandle, args: Vec<String>) -> Result<u32, String> {
 #[tauri::command]
 fn cancel_engine() -> Result<(), String> {
     let pid = ACTIVE_PID.lock().unwrap().take();
+    let had_pipeline = PIPELINE_DIR.lock().unwrap().is_some();
     match pid {
         Some(pid) => {
             let _ = hidden_command("taskkill")
@@ -811,6 +838,12 @@ fn cancel_engine() -> Result<(), String> {
                 .output();
             BUSY.store(false, Ordering::SeqCst);
             cleanup_temp_clip();
+            cleanup_pipeline_dir();
+            Ok(())
+        }
+        None if had_pipeline => {
+            BUSY.store(false, Ordering::SeqCst);
+            cleanup_pipeline_dir();
             Ok(())
         }
         None => Err("нет активной задачи".to_string()),
@@ -821,6 +854,7 @@ fn cancel_engine() -> Result<(), String> {
 pub struct QualityMetrics {
     pub ssim: String,
     pub psnr: String,
+    pub vmaf: Option<f64>,
 }
 
 fn metric(filter: &str, a: &str, b: &str) -> String {
@@ -849,6 +883,7 @@ async fn quality_metrics(original: String, rendered: String) -> Result<QualityMe
     task::spawn_blocking(move || QualityMetrics {
         ssim: metric("SSIM", &original, &rendered),
         psnr: metric("PSNR", &original, &rendered),
+        vmaf: vmaf_score(&original, &rendered),
     })
     .await
     .map_err(|e| e.to_string())
@@ -916,6 +951,1017 @@ fn tool_paths() -> ToolPaths {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Этап 1: целевой размер, реальные цветовые метаданные, VMAF
+// ---------------------------------------------------------------------------
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct TargetBitrate {
+    pub video_kbps: u64,
+    pub audio_kbps: u64,
+    pub overhead_kbps: u64,
+    pub total_kbps: u64,
+}
+
+#[tauri::command]
+fn calculate_target_video_bitrate(
+    duration_sec: f64,
+    audio_bitrate_kbps: u32,
+    target_size_mb: f64,
+) -> Result<TargetBitrate, String> {
+    if !duration_sec.is_finite() || duration_sec <= 0.0 {
+        return Err("Некорректная длительность видео".into());
+    }
+    if !target_size_mb.is_finite() || target_size_mb <= 0.0 {
+        return Err("Некорректный целевой размер".into());
+    }
+    let total_bytes = (target_size_mb * 1024.0 * 1024.0).round() as u64;
+    let total_kbits = total_bytes as f64 * 8.0 / 1000.0;
+    let overhead_kbits = total_kbits * 0.025;
+    let audio_kbits = audio_bitrate_kbps as f64 * duration_sec;
+    let video_kbits = total_kbits - overhead_kbits - audio_kbits;
+    if video_kbits <= 0.0 {
+        return Err("Аудио и служебные данные не помещаются в целевой размер".into());
+    }
+    Ok(TargetBitrate {
+        video_kbps: (video_kbits / duration_sec).round() as u64,
+        audio_kbps: audio_bitrate_kbps as u64,
+        overhead_kbps: overhead_kbits.round() as u64,
+        total_kbps: total_kbits.round() as u64,
+    })
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct ColorInfo {
+    pub primaries: String,
+    pub transfer: String,
+    pub space: String,
+    pub range: String,
+    pub pix_fmt: String,
+}
+
+#[tauri::command]
+async fn probe_color(path: String) -> Result<ColorInfo, String> {
+    task::spawn_blocking(move || -> Result<ColorInfo, String> {
+        let output = hidden_command(tool_path("ffprobe"))
+            .args([
+                "-v", "quiet", "-select_streams", "v:0", "-show_streams", "-print_format", "json", &path,
+            ])
+            .current_dir(bin_dir())
+            .output()
+            .map_err(|e| format!("не удалось запустить ffprobe: {e}"))?;
+        if !output.status.success() {
+            return Err(format!(
+                "ffprobe завершился с ошибкой: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            ));
+        }
+        let data: Value = serde_json::from_slice(&output.stdout).map_err(|e| format!("JSON ffprobe: {e}"))?;
+        let stream = data.get("streams").and_then(|v| v.get(0)).cloned().unwrap_or(Value::Null);
+        let pick = |key: &str| -> String {
+            stream
+                .get(key)
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or("N/A")
+                .to_string()
+        };
+        Ok(ColorInfo {
+            primaries: pick("color_primaries"),
+            transfer: pick("color_trc"),
+            space: pick("color_space"),
+            range: pick("color_range"),
+            pix_fmt: pick("pix_fmt"),
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn ffmpeg_filter_available(name: &str) -> bool {
+    hidden_command(tool_path("ffmpeg"))
+        .args(["-hide_banner", "-filters"])
+        .current_dir(bin_dir())
+        .output()
+        .map(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .lines()
+                .any(|line| line.split_whitespace().any(|part| part == name))
+        })
+        .unwrap_or(false)
+}
+
+fn vmaf_score(original: &str, rendered: &str) -> Option<f64> {
+    if !ffmpeg_filter_available("libvmaf") {
+        return None;
+    }
+    let output = hidden_command(tool_path("ffmpeg"))
+        .args([
+            "-hide_banner", "-i", original, "-i", rendered, "-lavfi", "libvmaf", "-f", "null", "-",
+        ])
+        .current_dir(bin_dir())
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&output.stderr);
+    text.lines()
+        .rev()
+        .find(|line| line.contains("VMAF score:"))
+        .and_then(|line| line.split("VMAF score:").nth(1))
+        .and_then(|rest| rest.trim().split_whitespace().next())
+        .and_then(|value| value.parse::<f64>().ok())
+}
+
+fn emit_ffmpeg_progress(app: AppHandle, stdout: std::process::ChildStdout, duration: f64) {
+    thread::spawn(move || {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            if let Some(value) = line.strip_prefix("out_time_ms=") {
+                if let Ok(micros) = value.parse::<f64>() {
+                    if duration > 0.0 {
+                        let pct = (micros / 1_000_000.0 / duration * 100.0).min(100.0);
+                        let _ = app.emit("engine-log", format!(" {:.1}%", pct));
+                    }
+                }
+            } else if line.starts_with("speed=") || line.starts_with("bitrate=") {
+                let _ = app.emit("engine-log", line);
+            }
+        }
+    });
+}
+
+fn run_ffmpeg_pass(app: &AppHandle, cmd: &mut Command, duration: f64) -> Result<i32, String> {
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = cmd.spawn().map_err(|e| format!("не удалось запустить ffmpeg: {e}"))?;
+    *ACTIVE_PID.lock().unwrap() = Some(child.id());
+    if let Some(stdout) = child.stdout.take() {
+        emit_ffmpeg_progress(app.clone(), stdout, duration);
+    }
+    if let Some(stderr) = child.stderr.take() {
+        let app_err = app.clone();
+        thread::spawn(move || {
+            for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                let _ = app_err.emit("engine-log", line);
+            }
+        });
+    }
+    let code = child.wait().map_err(|e| e.to_string())?.code().unwrap_or(-1);
+    *ACTIVE_PID.lock().unwrap() = None;
+    Ok(code)
+}
+
+#[derive(Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct TargetEncodeArgs {
+    pub input: String,
+    pub output: String,
+    pub codec: String,
+    pub target_mb: f64,
+    pub audio: String,
+    pub audio_bitrate_kbps: u32,
+    pub duration_sec: f64,
+    pub fps: Option<u32>,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub hdr_to_sdr: bool,
+    pub color_primaries: Option<String>,
+    pub color_trc: Option<String>,
+    pub color_space: Option<String>,
+    pub trim_in: Option<f64>,
+    pub trim_out: Option<f64>,
+}
+
+fn pick_encoder(codec: &str) -> String {
+    let available = encoder_list();
+    match codec {
+        "h264" => {
+            if available.iter().any(|e| e == "h264_nvenc") {
+                "h264_nvenc"
+            } else {
+                "libx264"
+            }
+        }
+        "hevc" => {
+            if available.iter().any(|e| e == "hevc_nvenc") {
+                "hevc_nvenc"
+            } else {
+                "libx265"
+            }
+        }
+        "av1" => {
+            if encoder_works("av1_nvenc") {
+                "av1_nvenc"
+            } else if available.iter().any(|e| e == "libsvtav1") {
+                "libsvtav1"
+            } else {
+                "libx264"
+            }
+        }
+        "vvc" => "libvvenc",
+        _ => {
+            if available.iter().any(|e| e == "hevc_nvenc") {
+                "hevc_nvenc"
+            } else {
+                "libx265"
+            }
+        }
+    }
+    .to_string()
+}
+
+#[tauri::command]
+async fn encode_target_size(app: AppHandle, args: TargetEncodeArgs) -> Result<(), String> {
+    if BUSY.swap(true, Ordering::SeqCst) {
+        return Err("уже выполняется кодирование".into());
+    }
+    let result = task::spawn_blocking(move || -> Result<(), String> {
+        let bitrate = calculate_target_video_bitrate(args.duration_sec, args.audio_bitrate_kbps, args.target_mb)?;
+        let encoder = pick_encoder(&args.codec);
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
+        let passlog = std::env::temp_dir().join(format!("rtx_target_pass_{stamp}"));
+        std::fs::create_dir_all(&passlog).map_err(|e| format!("temp: {e}"))?;
+        if let Some(parent) = Path::new(&args.output).parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!(".output: {e}"))?;
+        }
+
+        let mut vf: Vec<String> = Vec::new();
+        if args.hdr_to_sdr && ffmpeg_filter_available("zscale") && ffmpeg_filter_available("tonemap") {
+            vf.push("zscale=transfer=linear,tonemap=hable,zscale=transfer=bt709:primaries=bt709:matrix=bt709:range=limited".into());
+        }
+        if let (Some(width), Some(height)) = (args.width, args.height) {
+            vf.push(format!("scale={width}:{height}:flags=lanczos"));
+        }
+
+        let build_command = |pass: Option<u8>| -> Command {
+            let mut cmd = hidden_command(tool_path("ffmpeg"));
+            cmd.args(["-hide_banner", "-y", "-progress", "pipe:1", "-nostats"]);
+            if let Some(ss) = args.trim_in.filter(|v| *v > 0.0) {
+                cmd.args(["-ss", &ss.to_string()]);
+            }
+            cmd.args(["-i", &args.input]);
+            if let Some(end) = args.trim_out.filter(|v| *v > 0.0) {
+                let from = args.trim_in.unwrap_or(0.0);
+                cmd.args(["-t", &(end - from).max(0.1).to_string()]);
+            }
+            if let Some(fps) = args.fps.filter(|v| *v > 0) {
+                cmd.args(["-r", &fps.to_string()]);
+            }
+            if !vf.is_empty() {
+                cmd.args(["-vf", &vf.join(",")]);
+            }
+            if let Some(v) = args.color_primaries.as_deref().filter(|v| *v != "N/A") {
+                cmd.args(["-color_primaries", v]);
+            }
+            if let Some(v) = args.color_trc.as_deref().filter(|v| *v != "N/A") {
+                cmd.args(["-color_trc", v]);
+            }
+            if let Some(v) = args.color_space.as_deref().filter(|v| *v != "N/A") {
+                cmd.args(["-colorspace", v]);
+            }
+            cmd.args([
+                "-c:v",
+                &encoder,
+                "-b:v",
+                &format!("{}k", bitrate.video_kbps),
+                "-maxrate",
+                &format!("{}k", bitrate.video_kbps),
+                "-bufsize",
+                &format!("{}k", bitrate.video_kbps * 2),
+            ]);
+            match args.audio.as_str() {
+                "copy" => {
+                    cmd.args(["-c:a", "copy"]);
+                }
+                "flac" => {
+                    cmd.args(["-c:a", "flac"]);
+                }
+                other => {
+                    cmd.args(["-c:a", other, "-b:a", &format!("{}k", args.audio_bitrate_kbps)]);
+                }
+            }
+            if let Some(pass) = pass {
+                cmd.args(["-pass", &pass.to_string(), "-passlogfile"]);
+                cmd.arg(passlog.join("pass").to_string_lossy().as_ref());
+                if pass == 1 {
+                    cmd.args(["-an", "-f", "null", "-"]);
+                } else {
+                    cmd.arg(&args.output);
+                }
+            } else {
+                cmd.arg(&args.output);
+            }
+            cmd
+        };
+
+        let two_pass = encoder == "libx264" || encoder == "libx265";
+        let code = if two_pass {
+            let mut first = build_command(Some(1));
+            let _ = app.emit("engine-log", "Пасс 1/2: анализ битрейта".to_string());
+            let first_code = run_ffmpeg_pass(&app, &mut first, args.duration_sec)?;
+            if first_code != 0 {
+                let _ = std::fs::remove_dir_all(&passlog);
+                let _ = app.emit("engine-done", first_code);
+                return Err(format!("ffmpeg pass 1 завершился с кодом {first_code}"));
+            }
+            let mut second = build_command(Some(2));
+            let _ = app.emit("engine-log", "Пасс 2/2: финальное кодирование".to_string());
+            run_ffmpeg_pass(&app, &mut second, args.duration_sec)?
+        } else {
+            let mut single = build_command(None);
+            let _ = app.emit("engine-log", format!("Кодирование: {encoder}, VBV-лимит {}k", bitrate.video_kbps));
+            run_ffmpeg_pass(&app, &mut single, args.duration_sec)?
+        };
+        let _ = std::fs::remove_dir_all(&passlog);
+        let _ = app.emit("engine-done", code);
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    BUSY.store(false, Ordering::SeqCst);
+    result
+}
+
+#[derive(Serialize, Clone)]
+pub struct ModelInfo {
+    pub name: String,
+    pub kind: String,
+    pub path: String,
+    pub size_mb: f64,
+}
+
+fn models_dir() -> PathBuf {
+    let cwd = std::env::current_dir().unwrap_or_default();
+    first_existing(&[
+        app_dir().join("models"),
+        cwd.join("models"),
+        cwd.join("src-tauri").join("target").join("release").join("models"),
+        cwd.join("src-tauri").join("binaries").join("models"),
+    ])
+    .unwrap_or_else(|| app_dir().join("models"))
+}
+
+fn dev_binary(name: &str) -> PathBuf {
+    std::env::current_dir()
+        .unwrap_or_default()
+        .join("src-tauri")
+        .join("binaries")
+        .join(format!("{name}-x86_64-pc-windows-msvc.exe"))
+}
+
+fn realesrgan_path() -> PathBuf {
+    first_existing(&[tool_path("realesrgan-ncnn-vulkan"), dev_binary("realesrgan-ncnn-vulkan")])
+        .unwrap_or_else(|| PathBuf::from("realesrgan-ncnn-vulkan.exe"))
+}
+
+fn rife_cli_path() -> PathBuf {
+    first_existing(&[tool_path("rife-ncnn-vulkan"), dev_binary("rife-ncnn-vulkan")])
+        .unwrap_or_else(|| PathBuf::from("rife-ncnn-vulkan.exe"))
+}
+
+fn whisper_path() -> PathBuf {
+    let dev = std::env::current_dir()
+        .unwrap_or_default()
+        .join("src-tauri")
+        .join("binaries")
+        .join("whisper-cli.exe");
+    first_existing(&[tool_path("whisper-cli"), dev])
+        .unwrap_or_else(|| PathBuf::from("whisper-cli.exe"))
+}
+
+fn pair_size_mb(path: &Path) -> f64 {
+    let mut bytes = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    let bin = path.with_extension("bin");
+    if let Ok(m) = std::fs::metadata(bin) {
+        bytes += m.len();
+    }
+    bytes as f64 / (1024.0 * 1024.0)
+}
+
+fn scan_models() -> Vec<ModelInfo> {
+    let mut out = Vec::new();
+    let mut seen_esrgan: Vec<String> = Vec::new();
+    let dir = models_dir();
+    let entries = match std::fs::read_dir(&dir) {
+        Ok(v) => v,
+        Err(_) => return out,
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            if !path.join("flownet.param").exists() {
+                continue;
+            }
+            let mut bytes = 0u64;
+            if let Ok(inner) = std::fs::read_dir(&path) {
+                for f in inner.flatten() {
+                    if let Ok(m) = f.metadata() {
+                        if m.is_file() {
+                            bytes += m.len();
+                        }
+                    }
+                }
+            }
+            out.push(ModelInfo {
+                name: path.file_name().unwrap_or_default().to_string_lossy().to_string(),
+                kind: "RIFE".to_string(),
+                path: path.to_string_lossy().to_string(),
+                size_mb: bytes as f64 / (1024.0 * 1024.0),
+            });
+        } else if path.extension().and_then(|e| e.to_str()) == Some("bin")
+            && path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .map(|n| n.starts_with("ggml-"))
+                .unwrap_or(false)
+        {
+            let name = path.file_stem().unwrap_or_default().to_string_lossy().to_string();
+            let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0) as f64 / (1024.0 * 1024.0);
+            out.push(ModelInfo {
+                name,
+                kind: "Whisper".to_string(),
+                path: path.to_string_lossy().to_string(),
+                size_mb: size,
+            });
+        } else if path.extension().and_then(|e| e.to_str()) == Some("param") {
+            let stem = path.file_stem().unwrap_or_default().to_string_lossy().to_string();
+            if !(stem.starts_with("realesr-") || stem.starts_with("realesrgan-")) {
+                continue;
+            }
+            if !path.with_extension("bin").exists() {
+                continue;
+            }
+            let name = if stem.starts_with("realesr-animevideov3") {
+                "realesr-animevideov3".to_string()
+            } else {
+                stem.clone()
+            };
+            if seen_esrgan.contains(&name) {
+                continue;
+            }
+            seen_esrgan.push(name.clone());
+            let mut bytes = 0.0;
+            if let Ok(inner) = std::fs::read_dir(&dir) {
+                for f in inner.flatten() {
+                    let p = f.path();
+                    if p.file_stem().and_then(|s| s.to_str()) == Some(&stem)
+                        || p.file_stem().and_then(|s| s.to_str()) == Some(&name)
+                    {
+                        bytes += pair_size_mb(&p);
+                    }
+                }
+            }
+            out.push(ModelInfo {
+                name,
+                kind: "Real-ESRGAN".to_string(),
+                path: path.to_string_lossy().to_string(),
+                size_mb: bytes,
+            });
+        }
+    }
+    out.sort_by(|a, b| a.kind.cmp(&b.kind).then_with(|| a.name.cmp(&b.name)));
+    out
+}
+
+#[tauri::command]
+fn list_models() -> Vec<ModelInfo> {
+    scan_models()
+}
+
+#[tauri::command]
+fn upscale_status() -> Vec<ComponentStatus> {
+    let models = scan_models();
+    let esrgan = models.iter().filter(|m| m.kind == "Real-ESRGAN").count();
+    let rife = models.iter().filter(|m| m.kind == "RIFE").count();
+    let whisper = whisper_path();
+    let whisper_models = models.iter().filter(|m| m.kind == "Whisper").count();
+    vec![
+        ComponentStatus {
+            name: "Real-ESRGAN CLI".to_string(),
+            available: realesrgan_path().exists(),
+            detail: if realesrgan_path().exists() {
+                realesrgan_path().to_string_lossy().to_string()
+            } else {
+                "не найден".to_string()
+            },
+        },
+        ComponentStatus {
+            name: "Real-ESRGAN модели".to_string(),
+            available: esrgan > 0,
+            detail: format!("{esrgan} модель(ей)"),
+        },
+        ComponentStatus {
+            name: "RIFE CLI".to_string(),
+            available: rife_cli_path().exists(),
+            detail: if rife_cli_path().exists() {
+                rife_cli_path().to_string_lossy().to_string()
+            } else {
+                "не найден".to_string()
+            },
+        },
+        ComponentStatus {
+            name: "RIFE модели".to_string(),
+            available: rife > 0,
+            detail: format!("{rife} модель(ей)"),
+        },
+        ComponentStatus {
+            name: "Whisper CLI".to_string(),
+            available: whisper.exists(),
+            detail: if whisper.exists() {
+                whisper.to_string_lossy().to_string()
+            } else {
+                "не найден".to_string()
+            },
+        },
+        ComponentStatus {
+            name: "Whisper модели".to_string(),
+            available: whisper_models > 0,
+            detail: format!("{whisper_models} модель(ей)"),
+        },
+    ]
+}
+
+fn probe_video_info(path: &str) -> Result<(f64, f64, u32, u32), String> {
+    let output = hidden_command(tool_path("ffprobe"))
+        .args([
+            "-v", "error", "-select_streams", "v:0",
+            "-show_entries", "stream=r_frame_rate,width,height,duration:format=duration",
+            "-of", "json", path,
+        ])
+        .output()
+        .map_err(|e| format!("не удалось запустить ffprobe: {e}"))?;
+    let data: Value = serde_json::from_slice(&output.stdout)
+        .map_err(|e| format!("неверный ответ ffprobe: {e}"))?;
+    let stream = data.get("streams").and_then(|s| s.get(0)).ok_or("нет видеодорожки")?;
+    let fps = stream
+        .get("r_frame_rate")
+        .and_then(|v| v.as_str())
+        .and_then(|r| {
+            let mut parts = r.split('/');
+            let num: f64 = parts.next()?.parse().ok()?;
+            let den: f64 = parts.next().unwrap_or("1").parse().ok()?;
+            if den > 0.0 { Some(num / den) } else { None }
+        })
+        .unwrap_or(0.0);
+    let duration = data
+        .get("format")
+        .and_then(|f| f.get("duration"))
+        .and_then(|v| v.as_str())
+        .and_then(|s| s.parse::<f64>().ok())
+        .or_else(|| stream.get("duration").and_then(|v| v.as_str()).and_then(|s| s.parse::<f64>().ok()))
+        .unwrap_or(0.0);
+    let width = stream.get("width").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+    let height = stream.get("height").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+    Ok((duration, fps, width, height))
+}
+
+fn make_temp_dir(prefix: &str) -> Result<PathBuf, String> {
+    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
+    let path = std::env::temp_dir().join(format!("rtx_{prefix}_{nanos}"));
+    std::fs::create_dir_all(&path).map_err(|e| format!("не удалось создать temp: {e}"))?;
+    *PIPELINE_DIR.lock().unwrap() = Some(path.clone());
+    Ok(path)
+}
+
+fn count_frames(dir: &Path) -> u32 {
+    std::fs::read_dir(dir)
+        .map(|rd| {
+            rd.flatten()
+                .filter(|e| {
+                    matches!(
+                        e.path().extension().and_then(|x| x.to_str()),
+                        Some("png") | Some("jpg") | Some("jpeg") | Some("webp")
+                    )
+                })
+                .count() as u32
+        })
+        .unwrap_or(0)
+}
+
+fn parse_percent(text: &str) -> Option<u32> {
+    let t = text.trim_start();
+    let end = t.find('%')?;
+    let n: f64 = t[..end].trim().parse().ok()?;
+    Some(n.max(0.0).min(100.0) as u32)
+}
+
+fn emit_tool_progress(app: AppHandle, stdout: std::process::ChildStdout, expected: u32) {
+    let last = Arc::new(Mutex::new(0u32));
+    let done = Arc::new(Mutex::new(0u32));
+    thread::spawn(move || {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            let text = line.trim();
+            if text.is_empty() {
+                continue;
+            }
+            let mut handled = false;
+            if text.ends_with("done") && expected > 0 {
+                let mut n = done.lock().unwrap();
+                *n += 1;
+                let pct = ((*n) * 100 / expected).min(100);
+                let mut l = last.lock().unwrap();
+                if pct > *l {
+                    *l = pct;
+                    let _ = app.emit("engine-log", format!(" {pct}%"));
+                }
+                handled = true;
+            } else if let Some(pos) = text.find("progress = ") {
+                let rest = &text[pos + "progress = ".len()..];
+                if let Some(end) = rest.find('%') {
+                    if let Ok(n) = rest[..end].trim().parse::<f64>() {
+                        let pct = n.max(0.0).min(100.0) as u32;
+                        let mut l = last.lock().unwrap();
+                        if pct > *l {
+                            *l = pct;
+                            let _ = app.emit("engine-log", format!(" {pct}%"));
+                        }
+                        handled = true;
+                    }
+                }
+            } else if let Some(pct) = parse_percent(text) {
+                let mut l = last.lock().unwrap();
+                if pct > *l {
+                    *l = pct;
+                    let _ = app.emit("engine-log", format!(" {pct}%"));
+                }
+                handled = true;
+            }
+            if !handled {
+                let _ = app.emit("engine-log", text.to_string());
+            }
+        }
+    });
+}
+
+fn run_tool(app: &AppHandle, cmd: &mut Command, expected: u32) -> Result<i32, String> {
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = cmd.spawn().map_err(|e| format!("не удалось запустить инструмент: {e}"))?;
+    *ACTIVE_PID.lock().unwrap() = Some(child.id());
+    if let Some(stdout) = child.stdout.take() {
+        emit_tool_progress(app.clone(), stdout, expected);
+    }
+    if let Some(stderr) = child.stderr.take() {
+        let app_err = app.clone();
+        thread::spawn(move || {
+            for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                if !line.trim().is_empty() {
+                    let _ = app_err.emit("engine-log", line);
+                }
+            }
+        });
+    }
+    let code = child.wait().map_err(|e| e.to_string())?.code().unwrap_or(-1);
+    *ACTIVE_PID.lock().unwrap() = None;
+    Ok(code)
+}
+
+fn extract_frames(app: &AppHandle, input: &str, dir: &Path, format: &str, duration: f64) -> Result<u32, String> {
+    let _ = app.emit("engine-log", "Извлечение кадров через ffmpeg…");
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let mut cmd = hidden_command(tool_path("ffmpeg"));
+    cmd.args(["-y", "-v", "error", "-i", input, "-vsync", "0", "-start_number", "0"])
+        .arg(dir.join(format!("%08d.{format}")));
+    let code = run_ffmpeg_pass(app, &mut cmd, duration)?;
+    if code != 0 {
+        return Err(format!("ffmpeg: извлечение кадров, код {code}"));
+    }
+    Ok(count_frames(dir))
+}
+
+fn reassemble_frames(
+    app: &AppHandle,
+    frames: &Path,
+    input: &str,
+    output: &str,
+    fps: f64,
+    format: &str,
+    duration: f64,
+) -> Result<i32, String> {
+    let _ = app.emit("engine-log", "Сборка результата через ffmpeg…");
+    let pattern = frames.join(format!("%08d.{format}"));
+    let mut cmd = hidden_command(tool_path("ffmpeg"));
+    cmd.args([
+        "-y", "-v", "error",
+        "-framerate", &format!("{fps:.6}"),
+        "-start_number", "0",
+        "-i", &pattern.to_string_lossy(),
+        "-i", input,
+        "-map", "0:v:0", "-map", "1:a?", "-map", "1:s?",
+        "-map_metadata", "1", "-map_chapters", "1",
+        "-c:v", "libx264", "-crf", "18", "-preset", "medium", "-pix_fmt", "yuv420p",
+        "-c:a", "copy", "-c:s", "copy", "-shortest", output,
+    ]);
+    run_ffmpeg_pass(app, &mut cmd, duration)
+}
+
+#[derive(Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct UpscaleArgs {
+    pub input: String,
+    pub output: String,
+    pub model: String,
+    pub scale: u32,
+    pub tile: i32,
+    pub format: String,
+}
+
+#[tauri::command]
+async fn upscale_video(app: AppHandle, args: UpscaleArgs) -> Result<(), String> {
+    if BUSY.swap(true, Ordering::SeqCst) {
+        return Err("уже идёт другая задача".to_string());
+    }
+    let result = task::spawn_blocking(move || -> Result<(), String> {
+        if !realesrgan_path().exists() {
+            return Err("realesrgan-ncnn-vulkan.exe не найден".to_string());
+        }
+        if !scan_models().iter().any(|m| m.kind == "Real-ESRGAN" && m.name == args.model) {
+            return Err(format!("модель {} не найдена", args.model));
+        }
+        let (duration, fps, _w, _h) = probe_video_info(&args.input)?;
+        if fps <= 0.0 {
+            return Err("не удалось определить FPS исходника".to_string());
+        }
+        let work = make_temp_dir("upscale")?;
+        let frames = work.join("frames");
+        let upscaled = work.join("upscaled");
+        std::fs::create_dir_all(&upscaled).map_err(|e| e.to_string())?;
+        let count = extract_frames(&app, &args.input, &frames, &args.format, duration)?;
+        if count == 0 {
+            return Err("не извлечено ни одного кадра".to_string());
+        }
+        let mut cmd = hidden_command(realesrgan_path());
+        cmd.args([
+            "-i", &frames.to_string_lossy(),
+            "-o", &upscaled.to_string_lossy(),
+            "-n", &args.model,
+            "-s", &args.scale.to_string(),
+            "-t", &args.tile.to_string(),
+            "-m", &models_dir().to_string_lossy(),
+            "-f", &args.format,
+            "-v",
+        ]);
+        let code = run_tool(&app, &mut cmd, 0)?;
+        if code != 0 {
+            let _ = app.emit("engine-done", code);
+            return Err(format!("Real-ESRGAN: код {code}"));
+        }
+        let code = reassemble_frames(&app, &upscaled, &args.input, &args.output, fps, &args.format, duration)?;
+        if code != 0 {
+            let _ = app.emit("engine-done", code);
+            return Err(format!("ffmpeg: сборка, код {code}"));
+        }
+        let _ = app.emit("engine-done", 0i32);
+        Ok(())
+    })
+    .await
+    .unwrap_or_else(|e| Err(e.to_string()));
+    BUSY.store(false, Ordering::SeqCst);
+    ACTIVE_PID.lock().unwrap().take();
+    cleanup_pipeline_dir();
+    result
+}
+
+#[derive(Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct RifeArgs {
+    pub input: String,
+    pub output: String,
+    pub model: String,
+    pub factor: u32,
+    pub format: String,
+}
+
+#[tauri::command]
+async fn rife_interpolate(app: AppHandle, args: RifeArgs) -> Result<(), String> {
+    if BUSY.swap(true, Ordering::SeqCst) {
+        return Err("уже идёт другая задача".to_string());
+    }
+    let result = task::spawn_blocking(move || -> Result<(), String> {
+        if !rife_cli_path().exists() {
+            return Err("rife-ncnn-vulkan.exe не найден".to_string());
+        }
+        let model_info = scan_models()
+            .into_iter()
+            .find(|m| m.kind == "RIFE" && m.name == args.model)
+            .ok_or_else(|| format!("модель RIFE {} не найдена", args.model))?;
+        let (duration, fps, _w, _h) = probe_video_info(&args.input)?;
+        if fps <= 0.0 {
+            return Err("не удалось определить FPS исходника".to_string());
+        }
+        let factor = args.factor.max(2);
+        let work = make_temp_dir("rife")?;
+        let frames = work.join("frames");
+        let interpolated = work.join("interpolated");
+        std::fs::create_dir_all(&interpolated).map_err(|e| e.to_string())?;
+        let count = extract_frames(&app, &args.input, &frames, &args.format, duration)?;
+        if count == 0 {
+            return Err("не извлечено ни одного кадра".to_string());
+        }
+        let expected = count.saturating_mul(factor);
+        let mut cmd = hidden_command(rife_cli_path());
+        cmd.args([
+            "-i", &frames.to_string_lossy(),
+            "-o", &interpolated.to_string_lossy(),
+            "-m", &model_info.path,
+            "-j", "1:2:2", "-v",
+        ]);
+        if factor > 2 {
+            cmd.args(["-n", &expected.to_string()]);
+        }
+        let code = run_tool(&app, &mut cmd, expected)?;
+        if code != 0 {
+            let _ = app.emit("engine-done", code);
+            return Err(format!("RIFE: код {code}"));
+        }
+        let code = reassemble_frames(&app, &interpolated, &args.input, &args.output, fps * factor as f64, &args.format, duration)?;
+        if code != 0 {
+            let _ = app.emit("engine-done", code);
+            return Err(format!("ffmpeg: сборка, код {code}"));
+        }
+        let _ = app.emit("engine-done", 0i32);
+        Ok(())
+    })
+    .await
+    .unwrap_or_else(|e| Err(e.to_string()));
+    BUSY.store(false, Ordering::SeqCst);
+    ACTIVE_PID.lock().unwrap().take();
+    cleanup_pipeline_dir();
+    result
+}
+
+fn has_audio_stream(path: &str) -> Result<bool, String> {
+    let output = hidden_command(tool_path("ffprobe"))
+        .args(["-v", "error", "-select_streams", "a:0", "-show_entries", "stream=index", "-of", "csv=p=0", path])
+        .output()
+        .map_err(|e| format!("не удалось запустить ffprobe: {e}"))?;
+    Ok(!String::from_utf8_lossy(&output.stdout).trim().is_empty())
+}
+
+#[derive(Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct SubtitleArgs {
+    pub input: String,
+    pub output: String,
+    pub model: String,
+    pub language: String,
+    pub mode: String,
+    pub audio_codec: String,
+    pub audio_bitrate_kbps: u32,
+    pub channels: String,
+    pub loudnorm: bool,
+    pub denoise: String,
+    pub title: String,
+    pub font_size: u32,
+    pub font_color: String,
+}
+
+#[tauri::command]
+async fn subtitle_video(app: AppHandle, args: SubtitleArgs) -> Result<(), String> {
+    if BUSY.swap(true, Ordering::SeqCst) {
+        return Err("уже идёт другая задача".to_string());
+    }
+    let result = task::spawn_blocking(move || -> Result<(), String> {
+        let whisper = whisper_path();
+        if !whisper.exists() {
+            return Err("whisper-cli.exe не найден".to_string());
+        }
+        let model = if Path::new(&args.model).is_file() {
+            PathBuf::from(&args.model)
+        } else {
+            models_dir().join(format!("{}.bin", args.model))
+        };
+        if !model.is_file() {
+            return Err(format!("GGML-модель {} не найдена", args.model));
+        }
+        let (duration, _, _, _) = probe_video_info(&args.input)?;
+        if duration <= 0.0 {
+            return Err("не удалось определить длительность исходника".to_string());
+        }
+        if !has_audio_stream(&args.input)? {
+            return Err("в исходнике нет аудиодорожки — нечего распознавать".to_string());
+        }
+        let work = make_temp_dir("subtitle")?;
+        let wav = work.join("audio.wav");
+        let _ = app.emit("engine-log", "Извлечение аудио 16 kHz mono…");
+        let mut extract = hidden_command(tool_path("ffmpeg"));
+        extract.args([
+            "-y", "-v", "error", "-i", &args.input, "-vn", "-ac", "1", "-ar", "16000",
+            "-c:a", "pcm_s16le", "-progress", "pipe:1", "-f", "wav",
+        ]).arg(&wav);
+        let code = run_ffmpeg_pass(&app, &mut extract, duration)?;
+        if code != 0 {
+            let _ = app.emit("engine-done", code);
+            return Err(format!("ffmpeg: извлечение аудио, код {code}"));
+        }
+        let prefix = work.join("subtitles");
+        let _ = app.emit("engine-log", "Распознавание через whisper-cli…");
+        let mut recognizer = hidden_command(&whisper);
+        recognizer.args([
+            "-m", &model.to_string_lossy(),
+            "-f", &wav.to_string_lossy(),
+            "-l", &args.language,
+            "-osrt", "-of", &prefix.to_string_lossy(),
+            "-pp", "-t", "4", "-ng",
+        ]);
+        let code = run_tool(&app, &mut recognizer, 0)?;
+        if code != 0 {
+            let _ = app.emit("engine-done", code);
+            return Err(format!("whisper-cli: код {code}"));
+        }
+        let srt = work.join("subtitles.srt");
+        if !srt.is_file() {
+            return Err("whisper-cli не создал SRT".to_string());
+        }
+        if args.mode == "srt" {
+            std::fs::copy(&srt, &args.output).map_err(|e| format!("не удалось сохранить SRT: {e}"))?;
+            let _ = app.emit("engine-done", 0i32);
+            return Ok(());
+        }
+
+        let mut af: Vec<String> = Vec::new();
+        if args.loudnorm {
+            af.push("loudnorm=I=-14:TP=-1.5:LRA=11".to_string());
+        }
+        match args.denoise.as_str() {
+            "afftdn" => af.push("afftdn".to_string()),
+            "arnndn" => {
+                let model_file = std::fs::read_dir(models_dir())
+                    .ok()
+                    .and_then(|rd| {
+                        rd.flatten()
+                            .map(|e| e.path())
+                            .find(|p| p.extension().and_then(|x| x.to_str()) == Some("model"))
+                    })
+                    .ok_or_else(|| "arnndn-модель (*.model) не найдена в models/".to_string())?;
+                af.push(format!("arnndn=model={}", model_file.to_string_lossy()));
+            }
+            _ => {}
+        }
+
+        let mut audio: Vec<String> = Vec::new();
+        let effective_codec = if af.is_empty() { args.audio_codec.as_str() } else if args.audio_codec == "copy" {
+            let _ = app.emit("engine-log", "Аудиофильтры включены — copy заменён на AAC");
+            "aac"
+        } else {
+            args.audio_codec.as_str()
+        };
+        match effective_codec {
+            "copy" => audio.push("copy".to_string()),
+            "flac" => audio.push("flac".to_string()),
+            "aac" | "opus" => {
+                audio.push(effective_codec.to_string());
+                if args.audio_bitrate_kbps > 0 {
+                    audio.push(format!("{}k", args.audio_bitrate_kbps));
+                }
+            }
+            other => return Err(format!("неподдерживаемый аудиокодек: {other}")),
+        }
+
+        let mut mux = hidden_command(tool_path("ffmpeg"));
+        mux.args(["-y", "-v", "error", "-i", &args.input, "-i", &srt.to_string_lossy()]);
+        if args.mode == "hard" {
+            let escaped = srt.to_string_lossy().replace('\\', "/").replace(':', "\\:");
+            let vf = format!(
+                "subtitles={}:force_style='Fontsize={},PrimaryColour={}'",
+                escaped, args.font_size, args.font_color
+            );
+            mux.args(["-vf", &vf]);
+        }
+        mux.args(["-map", "0:v:0", "-map", "0:a?"]);
+        if args.mode == "soft" {
+            mux.args(["-map", "1:0", "-c:s", "srt"]);
+            mux.args(["-metadata:s:s:0", &format!("language={}", args.language)]);
+        }
+        if args.mode == "hard" {
+            mux.args(["-c:v", "libx264", "-crf", "18", "-preset", "medium", "-pix_fmt", "yuv420p"]);
+        } else {
+            mux.args(["-c:v", "copy"]);
+        }
+        if !af.is_empty() {
+            mux.args(["-af", &af.join(",")]);
+        }
+        match args.channels.as_str() {
+            "stereo" => { mux.args(["-ac", "2"]); },
+            "mono" => { mux.args(["-ac", "1"]); },
+            _ => {}
+        }
+        mux.args(["-c:a"]).args(&audio);
+        mux.args(["-map_metadata", "-1", "-metadata", &format!("title={}", args.title), "-progress", "pipe:1", &args.output]);
+        let code = run_ffmpeg_pass(&app, &mut mux, duration)?;
+        if code != 0 {
+            let _ = app.emit("engine-done", code);
+            return Err(format!("ffmpeg: сборка, код {code}"));
+        }
+        let _ = app.emit("engine-done", 0i32);
+        Ok(())
+    })
+    .await
+    .unwrap_or_else(|e| Err(e.to_string()));
+    BUSY.store(false, Ordering::SeqCst);
+    ACTIVE_PID.lock().unwrap().take();
+    cleanup_pipeline_dir();
+    result
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -928,6 +1974,9 @@ pub fn run() {
             get_gpu_info,
             probe_media,
             calculate_target_bitrate,
+            calculate_target_video_bitrate,
+            probe_color,
+            encode_target_size,
             start_video_server,
             watch_folder,
             ffmpeg_encoders,
@@ -939,7 +1988,12 @@ pub fn run() {
             quality_metrics,
             read_text_file,
             write_text_file,
-            tool_paths
+            tool_paths,
+            list_models,
+            upscale_status,
+            upscale_video,
+            rife_interpolate,
+            subtitle_video
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

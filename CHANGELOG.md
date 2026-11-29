@@ -2,6 +2,20 @@
 
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/), версии следуют [Semantic Versioning](https://semver.org/lang/ru/).
 
+## [Unreleased] — Этапы 1–3: Target Size, VMAF, AI-апскейл, Whisper
+
+### Добавлено
+- Режим целевого размера в док-баре: пресеты 8/10/25/50/100 МБ и ручной ввод. Битрейт считается нативно в Rust: `(TargetBytes*8/Duration) - аудио - 2,5% оверхеда`.
+- Двухпроходное кодирование для `libx264`/`libx265` (`-passlogfile`) и строгий VBV (`-maxrate`/`-bufsize`) для остальных энкодеров, включая NVENC, AV1 и VVC.
+- VMAF в студии сравнения: фильтр проверяется реальным `ffmpeg -filters`, результат парсится из stderr `ffmpeg`.
+- `probe_color`: цветовые теги берутся из реального `ffprobe`; при включённом HDR→SDR цепочка `zscale → tonemap=hable → zscale` применяется только при наличии фильтров.
+- Отображение вычисленного видео/аудио/оверхед битрейта в панели Pro Studio.
+- **Этап 2:** вкладка «AI Апскейл» с Real-ESRGAN (2x/3x/4x, tile-size, png/jpg/webp) и RIFE (2x/3x/4x); сканер реальных моделей `models/` с размером на диске; конвейер FFmpeg → CLI → FFmpeg с сохранением аудио, субтитров и глав.
+- **Этап 3:** вкладка «Субтитры» с whisper.cpp: 11 языков, режимы `.srt` / softsub / hardsub, аудиокодек (Copy/AAC/Opus/FLAC), битрейт, каналы, `loudnorm -14 LUFS`, `afftdn`/`arnndn`, редактирование заголовка и размера/цвета шрифта. WAV 16 кГц моно и прогресс из `progress = N%`.
+
+### Исправлено
+- Вместо несуществующей опции `-passlogdir` используется `-passlogfile`; временные файлы проходов удаляются после завершения.
+
 ## [4.1.1] — Novator Edition, аудит и исправления
 
 ### Исправлено

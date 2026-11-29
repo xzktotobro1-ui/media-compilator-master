@@ -10,6 +10,7 @@ import { AnimatePresence, motion } from "framer-motion";
 import {
   Activity,
   AlertTriangle,
+  Captions,
   Check,
   ChevronDown,
   CircleCheck,
@@ -59,9 +60,29 @@ type GpuInfo = {
 
 type ComponentStatus = { name: string; available: boolean; detail: string };
 type SystemInfo = { os: string; cpu: string; ram_gb: string; gpu: string; driver: string; vulkan: string };
-type QualityMetrics = { ssim: string; psnr: string };
+type QualityMetrics = { ssim: string; psnr: string; vmaf: number | null };
 type CodecInfo = { name: string; available: boolean; hardware: boolean; note: string };
 type ToolPaths = { ffmpeg: string; ffprobe: string; rife: string; models: string; engine: string };
+type TargetBitrate = { videoKbps: number; audioKbps: number; overheadKbps: number; totalKbps: number };
+type ColorInfo = { primaries: string; transfer: string; space: string; range: string; pixFmt: string };
+type ModelInfo = { name: string; kind: string; path: string; size_mb: number };
+type UpscaleArgs = { input: string; output: string; model: string; scale: number; tile: number; format: string };
+type RifeArgs = { input: string; output: string; model: string; factor: number; format: string };
+type SubtitleArgs = {
+  input: string;
+  output: string;
+  model: string;
+  language: string;
+  mode: string;
+  audioCodec: string;
+  audioBitrateKbps: number;
+  channels: string;
+  loudnorm: boolean;
+  denoise: string;
+  title: string;
+  fontSize: number;
+  fontColor: string;
+};
 
 type QueueItem = {
   id: string;
@@ -100,6 +121,8 @@ type Settings = {
   scale: string;
   afterComplete: string;
   outputDir: string | null;
+  targetSizeMb: number | null;
+  hdrToSdr: boolean;
 };
 
 const DEFAULT_SETTINGS: Settings = {
@@ -112,15 +135,17 @@ const DEFAULT_SETTINGS: Settings = {
   scale: "original",
   afterComplete: "none",
   outputDir: null,
+  targetSizeMb: null,
+  hdrToSdr: false,
 };
 
 const PRESETS: Preset[] = [
   {
     id: "telegram",
     title: "Telegram / Discord",
-    subtitle: "H.264 Compact · AAC",
+    subtitle: "H.264 Compact · AAC · 25 МБ",
     icon: Zap,
-    apply: { codec: "h264", profile: "compact", audio: "aac" },
+    apply: { codec: "h264", profile: "compact", audio: "aac", targetSizeMb: 25 },
   },
   {
     id: "archive",
@@ -150,6 +175,8 @@ const TABS: { label: string; icon: LucideIcon }[] = [
   { label: "Сравнение", icon: Clapperboard },
   { label: "Диагностика", icon: Activity },
   { label: "Пресеты", icon: FolderClock },
+  { label: "AI Апскейл", icon: Wand2 },
+  { label: "Субтитры", icon: Captions },
   { label: "Журнал", icon: ScrollText },
 ];
 
@@ -246,6 +273,29 @@ export default function App() {
   const [comparePathB, setComparePathB] = useState<string | null>(null);
   const [compareFpsA, setCompareFpsA] = useState(0);
   const [compareFpsB, setCompareFpsB] = useState(0);
+  const [targetBitrate, setTargetBitrate] = useState<TargetBitrate | null>(null);
+  const [colorInfo, setColorInfo] = useState<ColorInfo | null>(null);
+  const [models, setModels] = useState<ModelInfo[]>([]);
+  const [toolStatus, setToolStatus] = useState<ComponentStatus[]>([]);
+  const [aiMode, setAiMode] = useState<"esrgan" | "rife">("esrgan");
+  const [aiInput, setAiInput] = useState<string | null>(null);
+  const [aiModel, setAiModel] = useState("");
+  const [aiScale, setAiScale] = useState(2);
+  const [aiFactor, setAiFactor] = useState(2);
+  const [aiTile, setAiTile] = useState(0);
+  const [aiFormat, setAiFormat] = useState("png");
+  const [subInput, setSubInput] = useState<string | null>(null);
+  const [subModel, setSubModel] = useState("");
+  const [subLanguage, setSubLanguage] = useState("auto");
+  const [subMode, setSubMode] = useState<"srt" | "soft" | "hard">("srt");
+  const [subAudioCodec, setSubAudioCodec] = useState("copy");
+  const [subAudioBitrate, setSubAudioBitrate] = useState(192);
+  const [subChannels, setSubChannels] = useState("original");
+  const [subLoudnorm, setSubLoudnorm] = useState(false);
+  const [subDenoise, setSubDenoise] = useState("none");
+  const [subTitle, setSubTitle] = useState("");
+  const [subFontSize, setSubFontSize] = useState(24);
+  const [subFontColor, setSubFontColor] = useState("&H00FFFFFF");
   const videoARef = useRef<HTMLVideoElement>(null);
   const videoBRef = useRef<HTMLVideoElement>(null);
   const encodeStartRef = useRef<number>(0);
@@ -292,10 +342,43 @@ export default function App() {
     invoke<SystemInfo>("system_info").then((v) => alive && setSystem(v)).catch(() => {});
     invoke<CodecInfo[]>("ffmpeg_codec_matrix").then((v) => alive && setCodecMatrix(v)).catch(() => {});
     invoke<ToolPaths>("tool_paths").then((v) => alive && setToolPaths(v)).catch(() => {});
+    invoke<ModelInfo[]>("list_models")
+      .then((v) => {
+        if (!alive) return;
+        setModels(v);
+        setAiModel((prev) => prev || v.find((m) => m.kind === "Real-ESRGAN")?.name || "");
+      })
+      .catch(() => {});
+    invoke<ComponentStatus[]>("upscale_status").then((v) => alive && setToolStatus(v)).catch(() => {});
     return () => {
       alive = false;
     };
   }, []);
+
+  useEffect(() => {
+    const item = queue[0];
+    const mb = settings.targetSizeMb;
+    if (!item || !mb || mb <= 0 || item.duration <= 0) {
+      setTargetBitrate(null);
+      setColorInfo(null);
+      return;
+    }
+    let alive = true;
+    const audioKbps = settings.audio === "copy" || settings.audio === "flac" ? 0 : settings.audio === "opus" ? 128 : 192;
+    invoke<TargetBitrate>("calculate_target_video_bitrate", {
+      durationSec: item.duration,
+      audioBitrateKbps: audioKbps,
+      targetSizeMb: mb,
+    })
+      .then((v) => alive && setTargetBitrate(v))
+      .catch(() => alive && setTargetBitrate(null));
+    invoke<ColorInfo>("probe_color", { path: item.path })
+      .then((v) => alive && setColorInfo(v))
+      .catch(() => alive && setColorInfo(null));
+    return () => {
+      alive = false;
+    };
+  }, [queue, settings.targetSizeMb, settings.audio]);
 
   useEffect(() => {
     let alive = true;
@@ -418,7 +501,7 @@ export default function App() {
           }
         } else {
           setStage("Ошибка");
-          setError(`rtx_engine завершился с кодом ${code}`);
+          setError(`Задача завершилась с кодом ${code}`);
           try {
             sendNotification({
               title: "RTX Media Master — ошибка",
@@ -539,7 +622,43 @@ export default function App() {
     runningRef.current = true;
     setRunning(true);
     try {
-      await invoke("run_engine", { args: buildArgs(item, testSeconds) });
+      if (settings.targetSizeMb && settings.targetSizeMb > 0) {
+        const inDir = item.path.replace(/[\\/][^\\/]+$/, "");
+        const outDir = settings.outputDir ?? inDir;
+        const sameDir = outDir.replace(/[\\/]+$/, "") === inDir;
+        const base = item.path.split(/[\\/]/).pop() || "out.mp4";
+        const outName = sameDir ? base.replace(/(\.[^.]+)$/, "_target$1") : base;
+        const trimIn = testSeconds ? item.trimIn : item.trimIn > 0 ? item.trimIn : 0;
+        const trimOut = testSeconds
+          ? item.trimIn + testSeconds
+          : item.trimOut !== null && item.trimOut > item.trimIn
+            ? item.trimOut
+            : null;
+        const clipDuration = testSeconds ?? (trimOut !== null ? trimOut - trimIn : item.duration - trimIn);
+        const scaleParts = settings.scale !== "original" ? settings.scale.split("x") : [];
+        await invoke("encode_target_size", {
+          args: {
+            input: item.path,
+            output: `${outDir}\\${outName}`,
+            codec: settings.codec,
+            targetMb: settings.targetSizeMb,
+            audio: settings.audio,
+            audioBitrateKbps: settings.audio === "opus" ? 128 : 192,
+            durationSec: Math.max(0.1, clipDuration),
+            fps: settings.fps === "original" ? Math.max(1, Math.round(item.fps)) : Number(settings.fps),
+            width: scaleParts[0] ? Number(scaleParts[0]) : null,
+            height: scaleParts[1] ? Number(scaleParts[1]) : null,
+            hdrToSdr: settings.hdrToSdr,
+            colorPrimaries: colorInfo?.primaries && colorInfo.primaries !== "N/A" ? colorInfo.primaries : null,
+            colorTrc: colorInfo?.transfer && colorInfo.transfer !== "N/A" ? colorInfo.transfer : null,
+            colorSpace: colorInfo?.space && colorInfo.space !== "N/A" ? colorInfo.space : null,
+            trimIn: trimIn > 0 ? trimIn : null,
+            trimOut,
+          },
+        });
+      } else {
+        await invoke("run_engine", { args: buildArgs(item, testSeconds) });
+      }
     } catch (e) {
       runningRef.current = false;
       setRunning(false);
@@ -570,6 +689,168 @@ export default function App() {
       win.setProgressBar({ progress: 0 }).catch(() => {});
     } catch (e) {
       cancelRequestedRef.current = false;
+      setError(String(e));
+    }
+  };
+
+  const reloadAi = async () => {
+    try {
+      const [list, status] = await Promise.all([
+        invoke<ModelInfo[]>("list_models"),
+        invoke<ComponentStatus[]>("upscale_status"),
+      ]);
+      setModels(list);
+      setToolStatus(status);
+      const kind = aiMode === "esrgan" ? "Real-ESRGAN" : "RIFE";
+      setAiModel((prev) =>
+        prev && list.some((m) => m.name === prev && m.kind === kind)
+          ? prev
+          : list.find((m) => m.kind === kind)?.name || "",
+      );
+      setSubModel((prev) =>
+        prev && list.some((m) => m.name === prev && m.kind === "Whisper")
+          ? prev
+          : list.find((m) => m.kind === "Whisper")?.name || "",
+      );
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  const pickAiInput = async () => {
+    const file = await open({
+      multiple: false,
+      filters: [{ name: "Video", extensions: ["mp4", "mkv", "mov", "webm", "avi", "m4v"] }],
+    });
+    if (!file) return;
+    setAiInput(file);
+    setError(null);
+  };
+
+  const aiOutputPath = () => {
+    if (!aiInput) return null;
+    const inDir = aiInput.replace(/[\\/][^\\/]+$/, "");
+    const outDir = settingsRef.current.outputDir || inDir;
+    const base = aiInput.split(/[\\/]/).pop() || "out.mp4";
+    const stem = base.replace(/\.[^.]+$/, "");
+    const suffix = aiMode === "esrgan" ? `_esrgan_${aiScale}x` : `_rife_${aiFactor}x`;
+    return `${outDir}\\${stem}${suffix}.mp4`;
+  };
+
+  const startAi = async () => {
+    if (runningRef.current) return;
+    const output = aiOutputPath();
+    if (!aiInput || !output) {
+      setError("Сначала выберите видео");
+      return;
+    }
+    if (!aiModel) {
+      setError("Нет доступной модели для выбранного режима");
+      return;
+    }
+    setError(null);
+    setLogs([]);
+    setProgress(0);
+    setSpeed("N/A");
+    setEta("N/A");
+    setStage(aiMode === "esrgan" ? "Real-ESRGAN" : "RIFE");
+    cancelRequestedRef.current = false;
+    encodeStartRef.current = Date.now();
+    const matched = queueRef.current.find((i) => i.path === aiInput);
+    videoDurationRef.current = matched?.duration ?? 0;
+    activeItemRef.current = matched ?? null;
+    runningRef.current = true;
+    setRunning(true);
+    try {
+      if (aiMode === "esrgan") {
+        const args: UpscaleArgs = { input: aiInput, output, model: aiModel, scale: aiScale, tile: aiTile, format: aiFormat };
+        await invoke("upscale_video", { args });
+      } else {
+        const args: RifeArgs = { input: aiInput, output, model: aiModel, factor: aiFactor, format: aiFormat };
+        await invoke("rife_interpolate", { args });
+      }
+    } catch (e) {
+      runningRef.current = false;
+      setRunning(false);
+      setStage("Ошибка");
+      setError(String(e));
+    }
+  };
+
+  const pickSubInput = async () => {
+    const file = await open({
+      multiple: false,
+      filters: [{ name: "Video", extensions: ["mp4", "mkv", "mov", "webm", "avi", "m4v"] }],
+    });
+    if (!file) return;
+    setSubInput(file);
+    setError(null);
+  };
+
+  const useQueueForSub = () => {
+    const item = queueRef.current[0] ?? queue[0];
+    if (!item) {
+      setError("Очередь пуста");
+      return;
+    }
+    setSubInput(item.path);
+    setError(null);
+  };
+
+  const subOutputPath = () => {
+    if (!subInput) return null;
+    const inDir = subInput.replace(/[\\/][^\\/]+$/, "");
+    const outDir = settingsRef.current.outputDir || inDir;
+    const base = subInput.split(/[\\/]/).pop() || "out.mp4";
+    const stem = base.replace(/\.[^.]+$/, "");
+    return subMode === "srt" ? `${outDir}\\${stem}.srt` : `${outDir}\\${stem}_subbed.mp4`;
+  };
+
+  const startSubtitle = async () => {
+    if (runningRef.current) return;
+    const output = subOutputPath();
+    if (!subInput || !output) {
+      setError("Сначала выберите видео");
+      return;
+    }
+    if (!subModel) {
+      setError("Нет доступной модели Whisper");
+      return;
+    }
+    setError(null);
+    setLogs([]);
+    setProgress(0);
+    setSpeed("N/A");
+    setEta("N/A");
+    setStage(subMode === "srt" ? "Whisper · SRT" : subMode === "soft" ? "Whisper · Softsub" : "Whisper · Hardsub");
+    cancelRequestedRef.current = false;
+    encodeStartRef.current = Date.now();
+    const matched = queueRef.current.find((i) => i.path === subInput);
+    videoDurationRef.current = matched?.duration ?? 0;
+    activeItemRef.current = matched ?? null;
+    runningRef.current = true;
+    setRunning(true);
+    try {
+      const args: SubtitleArgs = {
+        input: subInput,
+        output,
+        model: subModel,
+        language: subLanguage,
+        mode: subMode,
+        audioCodec: subAudioCodec,
+        audioBitrateKbps: subAudioBitrate,
+        channels: subChannels,
+        loudnorm: subLoudnorm,
+        denoise: subDenoise,
+        title: subTitle,
+        fontSize: subFontSize,
+        fontColor: subFontColor,
+      };
+      await invoke("subtitle_video", { args });
+    } catch (e) {
+      runningRef.current = false;
+      setRunning(false);
+      setStage("Ошибка");
       setError(String(e));
     }
   };
@@ -901,7 +1182,7 @@ export default function App() {
                 <Card className="p-4">
                   <div className="text-sm font-medium">Объективные метрики</div>
                   <div className="mt-2 font-mono text-xs text-zinc-400">
-                    {metrics ? <div className="flex gap-6"><span>SSIM: <span className="text-emerald-300">{metrics.ssim}</span></span><span>PSNR: <span className="text-cyan-300">{metrics.psnr}</span></span></div> : "Нажмите «SSIM / PSNR» для реального расчета через ffmpeg"}
+                    {metrics ? <div className="flex flex-wrap gap-6"><span>SSIM: <span className="text-emerald-300">{metrics.ssim}</span></span><span>PSNR: <span className="text-cyan-300">{metrics.psnr}</span></span><span>VMAF: <span className="text-amber-300">{metrics.vmaf === null ? "нет libvmaf" : metrics.vmaf.toFixed(3)}</span></span></div> : "Нажмите «SSIM / PSNR» для реального расчета через ffmpeg"}
                   </div>
                   {queue.length > 0 && <div className="mt-2 font-mono text-[11px] text-zinc-500">Вес original: {queue[0].sizeMb.toFixed(1)} MB · битрейт: {queue[0].bitrateKbps} kbps</div>}
                 </Card>
@@ -1000,7 +1281,114 @@ export default function App() {
               </div>
             )}
 
-            {tab === 4 && (
+            {tab === 5 && (
+              <div className="space-y-4">
+                <SectionTitle
+                  title="Whisper: субтитры и аудио"
+                  subtitle="whisper-cli + GGML · WAV 16 кГц моно · реальный прогресс"
+                  right={<Button size="sm" variant="outline" onClick={reloadAi}>Обновить</Button>}
+                />
+                <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
+                  <Card className="p-4">
+                    <SectionTitle title="Источник" subtitle="Файл с диска или первый файл очереди" />
+                    <div className="flex flex-wrap gap-2">
+                      <Button size="sm" onClick={pickSubInput}><Plus size={13} /> Выбрать видео</Button>
+                      <Button size="sm" variant="outline" onClick={useQueueForSub}>Из очереди</Button>
+                    </div>
+                    <div className="mt-3 break-all rounded-xl bg-black/40 p-3 font-mono text-[11px] text-zinc-400">{subInput || "файл не выбран"}</div>
+                    <div className="mt-3 space-y-1.5">
+                      {toolStatus.filter((c) => /whisper/i.test(c.name)).length ? toolStatus.filter((c) => /whisper/i.test(c.name)).map((c, i) => (
+                        <div key={i} className="flex items-center justify-between gap-2 text-xs">
+                          <span className="truncate text-zinc-400">{c.name}</span>
+                          <Badge tone={c.available ? "emerald" : "red"}>{c.available ? c.detail || "OK" : c.detail || "не найден"}</Badge>
+                        </div>
+                      )) : <div className="text-xs text-zinc-600">Проверка инструментов…</div>}
+                    </div>
+                  </Card>
+
+                  <Card className="p-4">
+                    <SectionTitle title="Обработка" subtitle="SRT рядом с файлом · softsub без перекодирования видео · hardsub через фильтр subtitles" />
+                    <div className="grid grid-cols-2 gap-3">
+                      <div className="col-span-2">
+                        <Field label="Модель Whisper">
+                          <Select value={subModel} onChange={(e) => setSubModel(e.target.value)} className="w-full">
+                            {models.filter((m) => m.kind === "Whisper").map((m) => (
+                              <option key={m.path} value={m.name}>{m.name} · {m.size_mb.toFixed(1)} МБ</option>
+                            ))}
+                          </Select>
+                        </Field>
+                      </div>
+                      <Field label="Язык">
+                        <Select value={subLanguage} onChange={(e) => setSubLanguage(e.target.value)}>
+                          <option value="auto">auto</option>
+                          <option value="ru">ru</option>
+                          <option value="en">en</option>
+                          <option value="ja">ja</option>
+                          <option value="de">de</option>
+                          <option value="fr">fr</option>
+                          <option value="es">es</option>
+                          <option value="zh">zh</option>
+                          <option value="ko">ko</option>
+                        </Select>
+                      </Field>
+                      <Field label="Режим">
+                        <Select value={subMode} onChange={(e) => setSubMode(e.target.value as "srt" | "soft" | "hard")}>
+                          <option value="srt">SRT рядом</option>
+                          <option value="soft">Softsub (mux)</option>
+                          <option value="hard">Hardsub (в видео)</option>
+                        </Select>
+                      </Field>
+                      <Field label="Аудиокодек">
+                        <Select value={subAudioCodec} onChange={(e) => setSubAudioCodec(e.target.value)}>
+                          <option value="copy">Copy</option>
+                          <option value="aac">AAC</option>
+                          <option value="opus">Opus</option>
+                          <option value="flac">FLAC</option>
+                        </Select>
+                      </Field>
+                      <Field label="Битрейт, kbps">
+                        <Input type="number" min={32} max={512} value={subAudioBitrate} onChange={(e) => setSubAudioBitrate(Number(e.target.value))} />
+                      </Field>
+                      <Field label="Каналы">
+                        <Select value={subChannels} onChange={(e) => setSubChannels(e.target.value)}>
+                          <option value="original">Исходные</option>
+                          <option value="stereo">Stereo 2.0</option>
+                          <option value="mono">Mono</option>
+                        </Select>
+                      </Field>
+                      <Field label="Шумоподавление">
+                        <Select value={subDenoise} onChange={(e) => setSubDenoise(e.target.value)}>
+                          <option value="none">Выкл</option>
+                          <option value="afftdn">afftdn</option>
+                          <option value="arnndn">arnndn (нужна модель)</option>
+                        </Select>
+                      </Field>
+                      <Toggle checked={subLoudnorm} onChange={setSubLoudnorm} label="Loudnorm −14 LUFS" />
+                      <Field label="Заголовок (опционально)">
+                        <Input value={subTitle} onChange={(e) => setSubTitle(e.target.value)} placeholder="Имя файла без тегов" />
+                      </Field>
+                      {subMode === "hard" && (
+                        <>
+                          <Field label="Размер шрифта">
+                            <Input type="number" min={8} max={96} value={subFontSize} onChange={(e) => setSubFontSize(Number(e.target.value))} />
+                          </Field>
+                          <Field label="Цвет (ASS)">
+                            <Input value={subFontColor} onChange={(e) => setSubFontColor(e.target.value)} />
+                          </Field>
+                        </>
+                      )}
+                    </div>
+                    <div className="mt-3 break-all rounded-xl bg-black/40 p-3 font-mono text-[11px] text-zinc-500">Выход: {subOutputPath() || "—"}</div>
+                    <div className="mt-3 flex gap-2">
+                      <Button size="sm" variant="primary" disabled={running} onClick={startSubtitle}><Captions size={13} /> Запустить</Button>
+                      <Button size="sm" variant="danger" disabled={!running} onClick={cancelRender}><Square size={13} /> Стоп</Button>
+                    </div>
+                  </Card>
+                </div>
+              </div>
+            )}
+
+            {tab === 6 && (
               <div className="space-y-4">
                 <SectionTitle title="Журнал и CLI" subtitle="Поток вывода rtx_engine · реальная проверка ffprobe" />
                 <Card className="p-4">
@@ -1034,6 +1422,97 @@ export default function App() {
                 </Card>
               </div>
             )}
+
+            {tab === 4 && (
+              <div className="space-y-5">
+                <SectionTitle
+                  title="AI-апскейл и интерполяция"
+                  subtitle="Real-ESRGAN / RIFE через ncnn-vulkan · реальные модели, реальный прогресс"
+                  right={<Button size="sm" variant="outline" onClick={reloadAi}>Обновить</Button>}
+                />
+                <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
+                  <Card className="p-4">
+                    <SectionTitle title="Источник" subtitle="Файл с диска или первый файл очереди" />
+                    <div className="flex flex-wrap gap-2">
+                      <Button size="sm" onClick={pickAiInput}><Plus size={13} /> Выбрать видео</Button>
+                      <Button size="sm" variant="outline" onClick={() => { const item = queueRef.current[0]; if (item) { setAiInput(item.path); setError(null); } }}>Из очереди</Button>
+                    </div>
+                    <div className="mt-3 break-all rounded-xl bg-black/40 p-3 font-mono text-[11px] text-zinc-400">{aiInput || "файл не выбран"}</div>
+                    <div className="mt-3 space-y-1.5">
+                      {toolStatus.length ? toolStatus.map((c, i) => (
+                        <div key={i} className="flex items-center justify-between gap-2 text-xs">
+                          <span className="truncate text-zinc-400">{c.name}</span>
+                          <Badge tone={c.available ? "emerald" : "red"}>{c.available ? c.detail || "OK" : c.detail || "не найден"}</Badge>
+                        </div>
+                      )) : <div className="text-xs text-zinc-600">Проверка инструментов…</div>}
+                    </div>
+                  </Card>
+
+                  <Card className="p-4">
+                    <SectionTitle title="Обработка" subtitle="Кадры извлекаются FFmpeg и собираются обратно с аудио, субтитрами и главами" />
+                    <div className="grid grid-cols-2 gap-3">
+                      <div className="col-span-2 flex gap-2">
+                        <Button size="sm" variant={aiMode === "esrgan" ? "primary" : "outline"} onClick={() => { setAiMode("esrgan"); setAiModel(models.find((m) => m.kind === "Real-ESRGAN")?.name || ""); }}>Real-ESRGAN</Button>
+                        <Button size="sm" variant={aiMode === "rife" ? "primary" : "outline"} onClick={() => { setAiMode("rife"); setAiModel(models.find((m) => m.kind === "RIFE")?.name || ""); }}>RIFE</Button>
+                      </div>
+                      <div className="col-span-2">
+                        <Field label="Модель">
+                          <Select value={aiModel} onChange={(e) => setAiModel(e.target.value)} className="w-full">
+                            {models.filter((m) => m.kind === (aiMode === "esrgan" ? "Real-ESRGAN" : "RIFE")).map((m) => (
+                              <option key={`${m.kind}/${m.name}`} value={m.name}>{m.name} · {m.size_mb.toFixed(1)} МБ</option>
+                            ))}
+                          </Select>
+                        </Field>
+                      </div>
+                      {aiMode === "esrgan" ? (
+                        <>
+                          <Field label="Масштаб">
+                            <Select value={String(aiScale)} onChange={(e) => setAiScale(Number(e.target.value))}>
+                              <option value="2">2x</option><option value="3">3x</option><option value="4">4x</option>
+                            </Select>
+                          </Field>
+                          <Field label="Tile (0 = авто)">
+                            <Input type="number" min={0} value={aiTile} onChange={(e) => setAiTile(Number(e.target.value))} />
+                          </Field>
+                        </>
+                      ) : (
+                        <Field label="Фактор">
+                          <Select value={String(aiFactor)} onChange={(e) => setAiFactor(Number(e.target.value))}>
+                            <option value="2">2x</option><option value="3">3x</option><option value="4">4x</option>
+                          </Select>
+                        </Field>
+                      )}
+                      <Field label="Кадры">
+                        <Select value={aiFormat} onChange={(e) => setAiFormat(e.target.value)}>
+                          <option value="png">PNG</option><option value="jpg">JPG</option><option value="webp">WebP</option>
+                        </Select>
+                      </Field>
+                    </div>
+                    <div className="mt-3 break-all rounded-xl bg-black/40 p-3 font-mono text-[10px] text-emerald-300">{aiOutputPath() || "выходной путь появится после выбора файла"}</div>
+                    <div className="mt-3 flex gap-2">
+                      <Button onClick={startAi} disabled={running || !aiInput || !aiModel}><Wand2 size={14} /> Запустить</Button>
+                      <Button variant="outline" onClick={cancelRender} disabled={!running}><Square size={13} /> Стоп</Button>
+                    </div>
+                  </Card>
+                </div>
+
+                <Card className="p-4">
+                  <SectionTitle title="Обнаруженные модели" subtitle={`Реальное сканирование models/ · ${models.length} моделей`} />
+                  <div className="grid grid-cols-1 gap-2 md:grid-cols-2 xl:grid-cols-3">
+                    {models.map((m) => (
+                      <div key={`${m.kind}/${m.name}`} className="rounded-xl border border-white/[0.06] bg-white/[0.02] p-3 text-xs">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="truncate font-medium text-zinc-200">{m.name}</span>
+                          <Badge tone={m.kind === "Real-ESRGAN" ? "cyan" : "emerald"}>{m.kind}</Badge>
+                        </div>
+                        <div className="mt-1 break-all text-zinc-500">{m.size_mb.toFixed(1)} МБ · {m.path}</div>
+                      </div>
+                    ))}
+                    {!models.length && <div className="text-xs text-zinc-600">модели не найдены</div>}
+                  </div>
+                </Card>
+              </div>
+            )}
           </motion.div>
         </AnimatePresence>
       </main>
@@ -1045,6 +1524,7 @@ export default function App() {
               <Select value={settings.codec} onChange={(e) => set("codec", e.target.value)} className="w-auto min-w-[130px] pl-3 pr-8 whitespace-nowrap"><option value="auto">AV1/HEVC Auto</option><option value="av1">AV1</option><option value="hevc">HEVC</option><option value="h264">H.264</option><option value="vvc">VVC</option></Select>
               <Select value={settings.fps} onChange={(e) => set("fps", e.target.value)} className="w-auto min-w-[130px] pl-3 pr-8 whitespace-nowrap"><option value="original">Исходный</option><option value="60">60</option><option value="120">120</option><option value="2x">2x</option><option value="3x">3x</option></Select>
               <Select value={settings.profile} onChange={(e) => set("profile", e.target.value)} className="w-auto min-w-[130px] pl-3 pr-8 whitespace-nowrap"><option value="compact">Compact</option><option value="balanced">Balanced</option><option value="quality">Quality</option></Select>
+              <Select value={settings.targetSizeMb === null ? "crf" : String(settings.targetSizeMb)} onChange={(e) => set("targetSizeMb", e.target.value === "crf" ? null : Number(e.target.value))} className="w-auto min-w-[140px] pl-3 pr-8 whitespace-nowrap"><option value="crf">CRF / CQ</option><option value="8">8 МБ</option><option value="10">10 МБ</option><option value="25">25 МБ</option><option value="50">50 МБ</option><option value="100">100 МБ</option></Select>
               <div className="rounded-xl border border-white/[0.06] bg-white/[0.03] px-3 py-1.5"><Toggle checked={settings.enhance} onChange={(v) => set("enhance", v)} label="Enhance" /></div>
               <Button variant="ghost" size="sm" onClick={() => setProOpen(!proOpen)} className="ml-auto"><SlidersHorizontal size={14} /> Pro Studio <ChevronDown size={13} className={cn("transition-transform", proOpen && "rotate-180")} /></Button>
               <Button variant="primary" size="lg" disabled={!queue.length || running} onClick={() => startRender()}><Play size={16} /> Запустить</Button>
@@ -1053,15 +1533,25 @@ export default function App() {
             <AnimatePresence>
               {proOpen && (
                 <motion.div initial={{ height: 0, opacity: 0 }} animate={{ height: "auto", opacity: 1 }} exit={{ height: 0, opacity: 0 }} className="overflow-hidden">
-                  <div className="mt-3 grid grid-cols-6 gap-3 border-t border-white/[0.06] pt-3">
+                  <div className="mt-3 grid grid-cols-8 gap-3 border-t border-white/[0.06] pt-3">
                     <Field label="CRF / CQ"><Input type="number" value={settings.crf} onChange={(e) => set("crf", Number(e.target.value))} /></Field>
+                    <Field label="Размер, МБ"><Input type="number" min={1} value={settings.targetSizeMb ?? ""} placeholder="вручную" onChange={(e) => set("targetSizeMb", e.target.value ? Number(e.target.value) : null)} /></Field>
                     <Field label="Аудио"><Select value={settings.audio} onChange={(e) => set("audio", e.target.value)} className="w-full"><option value="copy">Копировать</option><option value="aac">AAC 192k</option><option value="opus">Opus 128k</option></Select></Field>
                     <Field label="Масштаб"><Select value={settings.scale} onChange={(e) => set("scale", e.target.value)} className="w-full"><option value="original">Оригинал</option><option value="3840x2160">4K</option><option value="2560x1440">2K</option><option value="1920x1080">1080p</option><option value="1280x720">720p</option></Select></Field>
                     <Field label="После завершения"><Select value={settings.afterComplete} onChange={(e) => set("afterComplete", e.target.value)} className="w-full"><option value="none">Ничего</option><option value="folder">Открыть папку</option><option value="sound">Звуковой сигнал</option></Select></Field>
+                    <div className="col-span-2 flex flex-col gap-2">
+                      <div className="rounded-xl border border-white/[0.06] bg-white/[0.03] px-3 py-1.5"><Toggle checked={settings.hdrToSdr} onChange={(v) => set("hdrToSdr", v)} label="HDR → SDR" /></div>
+                      <div className="text-[10px] text-zinc-500">{colorInfo ? `${colorInfo.space} · ${colorInfo.transfer} · ${colorInfo.pixFmt}` : "цвет ffprobe недоступен"}</div>
+                    </div>
                     <div className="col-span-2 flex items-end gap-2">
                       <Input placeholder="Имя пресета" value={presetName} onChange={(e) => setPresetName(e.target.value)} />
                       <Button variant="outline" size="md" onClick={savePreset} disabled={!presetName.trim()} className="shrink-0"><Plus size={14} /> Сохранить</Button>
                     </div>
+                    {targetBitrate && (
+                      <div className="col-span-8 rounded-xl border border-emerald-400/20 bg-emerald-500/[0.06] px-3 py-2 text-[11px] text-emerald-200">
+                        Расчёт: видео {targetBitrate.videoKbps} kbit/s · аудио {targetBitrate.audioKbps} kbit/s ·служебные {targetBitrate.overheadKbps} kbit/s · всего {targetBitrate.totalKbps} kbit/s
+                      </div>
+                    )}
                   </div>
                 </motion.div>
               )}
