@@ -45,6 +45,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { Badge, Button, Card, Field, Input, Progress, SectionTitle, Select, Sparkline, Toggle, cn } from "./components/ui";
+import appLogo from "./assets/logo.png";
 import "./App.css";
 
 type GpuInfo = {
@@ -701,9 +702,7 @@ export default function App() {
 
       <header className="relative z-20 flex h-16 items-center gap-4 border-b border-white/[0.06] bg-[#09090B]/80 px-5 backdrop-blur-xl" data-tauri-drag-region>
         <div className="flex shrink-0 items-center gap-3">
-          <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-emerald-500 to-cyan-500 text-zinc-950 shadow-[0_8px_30px_rgba(16,185,129,0.3)]">
-            <Clapperboard size={19} />
-          </div>
+          <img src={appLogo} alt="RTX Media Master" className="h-9 w-9 shrink-0 rounded-lg object-cover" />
           <div className="leading-tight">
             <div className="text-[13px] font-semibold tracking-tight text-white">RTX Media Master</div>
             <div className="text-[10px] uppercase tracking-[0.18em] text-emerald-400">Novator Edition · v4.1</div>
