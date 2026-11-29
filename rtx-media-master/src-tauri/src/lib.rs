@@ -388,7 +388,8 @@ fn check_components_sync() -> Vec<ComponentStatus> {
     let root = app_dir();
     let bin = root.join("bin");
     let engine = root.join("engine");
-    let models = root.join("models");
+    let models = models_dir();
+    let bundled_models = root.join("models");
     let mut out = Vec::new();
 
     let entries = [
@@ -422,7 +423,7 @@ fn check_components_sync() -> Vec<ComponentStatus> {
         ),
         ("vcomp140.dll", vec![bin.join("vcomp140.dll"), root.join("vcomp140.dll")]),
         ("_internal", vec![engine.join("_internal"), root.join("_internal")]),
-        ("rife-v4.6", vec![models.join("rife-v4.6"), root.join("models").join("rife-v4.6")]),
+        ("rife-v4.6", vec![models.join("rife-v4.6"), bundled_models.join("rife-v4.6")]),
         (
             "realesrgan-ncnn-vulkan",
             vec![
@@ -438,8 +439,14 @@ fn check_components_sync() -> Vec<ComponentStatus> {
                 root.join("src-tauri").join("binaries").join("whisper-cli.exe"),
             ],
         ),
-        ("ggml-tiny.bin", vec![models.join("ggml-tiny.bin")]),
-        ("ggml-base.bin", vec![models.join("ggml-base.bin")]),
+        (
+            "ggml-tiny.bin",
+            vec![models.join("ggml-tiny.bin"), bundled_models.join("ggml-tiny.bin")],
+        ),
+        (
+            "ggml-base.bin",
+            vec![models.join("ggml-base.bin"), bundled_models.join("ggml-base.bin")],
+        ),
     ];
 
     for (name, candidates) in entries {
@@ -764,7 +771,7 @@ async fn run_engine(app: AppHandle, args: Vec<String>) -> Result<u32, String> {
     let ffmpeg = tool_path("ffmpeg");
     let ffprobe = tool_path("ffprobe");
     let rife = tool_path("rife-ncnn-vulkan");
-    let models_dir = app_dir().join("models");
+    let models_dir = tool_models_dir();
 
     let mut full_args = Vec::new();
     full_args.extend_from_slice(&cleaned);
@@ -948,7 +955,7 @@ fn tool_paths() -> ToolPaths {
         ffmpeg: tool_path("ffmpeg").to_string_lossy().to_string(),
         ffprobe: tool_path("ffprobe").to_string_lossy().to_string(),
         rife: tool_path("rife-ncnn-vulkan").to_string_lossy().to_string(),
-        models: app_dir().join("models").to_string_lossy().to_string(),
+        models: models_dir().to_string_lossy().to_string(),
         engine: engine_path().to_string_lossy().to_string(),
     }
 }
@@ -1357,15 +1364,70 @@ pub struct ModelInfo {
     pub size_bytes: u64,
 }
 
+/// Пишущее хранилище моделей. Установщик ставит бинарники в Program Files,
+/// поэтому скачивать модели рядом с exe нельзя — это требует прав администратора.
+fn user_models_dir() -> PathBuf {
+    #[cfg(windows)]
+    {
+        if let Ok(base) = std::env::var("LOCALAPPDATA") {
+            if !base.trim().is_empty() {
+                return PathBuf::from(base).join("RTX Media Master").join("Models");
+            }
+        }
+    }
+    let base = std::env::var("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .or_else(|_| std::env::var("HOME").map(|h| PathBuf::from(h).join(".local/share")))
+        .unwrap_or_else(|_| PathBuf::from("."));
+    base.join("RTX Media Master").join("Models")
+}
+
 fn models_dir() -> PathBuf {
+    user_models_dir()
+}
+
+/// Все каталоги, где модели могут реально лежать: пользовательское хранилище
+/// плюс встроенные/разработческие каталоги только для чтения.
+fn model_dirs() -> Vec<PathBuf> {
+    let mut dirs = vec![models_dir()];
     let cwd = std::env::current_dir().unwrap_or_default();
-    first_existing(&[
+    let candidates = [
         app_dir().join("models"),
         cwd.join("models"),
         cwd.join("src-tauri").join("target").join("release").join("models"),
         cwd.join("src-tauri").join("binaries").join("models"),
-    ])
-    .unwrap_or_else(|| app_dir().join("models"))
+    ];
+    for dir in candidates {
+        if dir.is_dir() && !dirs.contains(&dir) {
+            dirs.push(dir);
+        }
+    }
+    dirs
+}
+
+fn find_model_file(rel: &str) -> Option<PathBuf> {
+    model_dirs()
+        .into_iter()
+        .map(|dir| dir.join(rel))
+        .find(|path| path.is_file())
+}
+
+/// Каталог моделей, который передаётся внешним CLI. Предпочитаем пользовательское
+/// хранилище, но если оно пустое, а встроенные модели уже есть — используем их.
+fn tool_models_dir() -> PathBuf {
+    let user = models_dir();
+    let has_files = |dir: &PathBuf| {
+        std::fs::read_dir(dir)
+            .map(|mut rd| rd.next().is_some())
+            .unwrap_or(false)
+    };
+    if has_files(&user) {
+        return user;
+    }
+    model_dirs()
+        .into_iter()
+        .find(|dir| dir != &user && has_files(dir))
+        .unwrap_or(user)
 }
 
 fn dev_binary(name: &str) -> PathBuf {
@@ -1407,86 +1469,93 @@ fn pair_size_bytes(path: &Path) -> u64 {
 
 fn scan_models() -> Vec<ModelInfo> {
     let mut out = Vec::new();
-    let mut seen_esrgan: Vec<String> = Vec::new();
-    let dir = models_dir();
-    let entries = match std::fs::read_dir(&dir) {
-        Ok(v) => v,
-        Err(_) => return out,
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            if !path.join("flownet.param").exists() {
-                continue;
-            }
-            let mut bytes = 0u64;
-            if let Ok(inner) = std::fs::read_dir(&path) {
-                for f in inner.flatten() {
-                    if let Ok(m) = f.metadata() {
-                        if m.is_file() {
-                            bytes += m.len();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for dir in model_dirs() {
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(v) => v,
+            Err(_) => continue,
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                if !path.join("flownet.param").exists() {
+                    continue;
+                }
+                let name = path.file_name().unwrap_or_default().to_string_lossy().to_string();
+                if !seen.insert(format!("RIFE:{name}")) {
+                    continue;
+                }
+                let mut bytes = 0u64;
+                if let Ok(inner) = std::fs::read_dir(&path) {
+                    for f in inner.flatten() {
+                        if let Ok(m) = f.metadata() {
+                            if m.is_file() {
+                                bytes += m.len();
+                            }
                         }
                     }
                 }
-            }
-            out.push(ModelInfo {
-                name: path.file_name().unwrap_or_default().to_string_lossy().to_string(),
-                kind: "RIFE".to_string(),
-                path: path.to_string_lossy().to_string(),
-                size_mb: bytes as f64 / (1024.0 * 1024.0),
-                size_bytes: bytes,
-            });
-        } else if path.extension().and_then(|e| e.to_str()) == Some("bin")
-            && path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .map(|n| n.starts_with("ggml-"))
-                .unwrap_or(false)
-        {
-            let name = path.file_stem().unwrap_or_default().to_string_lossy().to_string();
-            let bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-            out.push(ModelInfo {
-                name,
-                kind: "Whisper".to_string(),
-                path: path.to_string_lossy().to_string(),
-                size_mb: bytes as f64 / (1024.0 * 1024.0),
-                size_bytes: bytes,
-            });
-        } else if path.extension().and_then(|e| e.to_str()) == Some("param") {
-            let stem = path.file_stem().unwrap_or_default().to_string_lossy().to_string();
-            if !(stem.starts_with("realesr-") || stem.starts_with("realesrgan-")) {
-                continue;
-            }
-            if !path.with_extension("bin").exists() {
-                continue;
-            }
-            let name = if stem.starts_with("realesr-animevideov3") {
-                "realesr-animevideov3".to_string()
-            } else {
-                stem.clone()
-            };
-            if seen_esrgan.contains(&name) {
-                continue;
-            }
-            seen_esrgan.push(name.clone());
-            let mut bytes = 0u64;
-            if let Ok(inner) = std::fs::read_dir(&dir) {
-                for f in inner.flatten() {
-                    let p = f.path();
-                    if p.file_stem().and_then(|s| s.to_str()) == Some(&stem)
-                        || p.file_stem().and_then(|s| s.to_str()) == Some(&name)
-                    {
-                        bytes += pair_size_bytes(&p);
+                out.push(ModelInfo {
+                    name,
+                    kind: "RIFE".to_string(),
+                    path: path.to_string_lossy().to_string(),
+                    size_mb: bytes as f64 / (1024.0 * 1024.0),
+                    size_bytes: bytes,
+                });
+            } else if path.extension().and_then(|e| e.to_str()) == Some("bin")
+                && path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .map(|n| n.starts_with("ggml-"))
+                    .unwrap_or(false)
+            {
+                let name = path.file_stem().unwrap_or_default().to_string_lossy().to_string();
+                if !seen.insert(format!("Whisper:{name}")) {
+                    continue;
+                }
+                let bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+                out.push(ModelInfo {
+                    name,
+                    kind: "Whisper".to_string(),
+                    path: path.to_string_lossy().to_string(),
+                    size_mb: bytes as f64 / (1024.0 * 1024.0),
+                    size_bytes: bytes,
+                });
+            } else if path.extension().and_then(|e| e.to_str()) == Some("param") {
+                let stem = path.file_stem().unwrap_or_default().to_string_lossy().to_string();
+                if !(stem.starts_with("realesr-") || stem.starts_with("realesrgan-")) {
+                    continue;
+                }
+                if !path.with_extension("bin").exists() {
+                    continue;
+                }
+                let name = if stem.starts_with("realesr-animevideov3") {
+                    "realesr-animevideov3".to_string()
+                } else {
+                    stem.clone()
+                };
+                if !seen.insert(format!("Real-ESRGAN:{name}")) {
+                    continue;
+                }
+                let mut bytes = 0u64;
+                if let Ok(inner) = std::fs::read_dir(&dir) {
+                    for f in inner.flatten() {
+                        let p = f.path();
+                        if p.file_stem().and_then(|s| s.to_str()) == Some(&stem)
+                            || p.file_stem().and_then(|s| s.to_str()) == Some(&name)
+                        {
+                            bytes += pair_size_bytes(&p);
+                        }
                     }
                 }
+                out.push(ModelInfo {
+                    name,
+                    kind: "Real-ESRGAN".to_string(),
+                    path: path.to_string_lossy().to_string(),
+                    size_mb: bytes as f64 / (1024.0 * 1024.0),
+                    size_bytes: bytes,
+                });
             }
-            out.push(ModelInfo {
-                name,
-                kind: "Real-ESRGAN".to_string(),
-                path: path.to_string_lossy().to_string(),
-                size_mb: bytes as f64 / (1024.0 * 1024.0),
-                size_bytes: bytes,
-            });
         }
     }
     out.sort_by(|a, b| a.kind.cmp(&b.kind).then_with(|| a.name.cmp(&b.name)));
@@ -1766,7 +1835,7 @@ async fn upscale_video(app: AppHandle, args: UpscaleArgs) -> Result<(), String> 
             "-n", &args.model,
             "-s", &args.scale.to_string(),
             "-t", &args.tile.to_string(),
-            "-m", &models_dir().to_string_lossy(),
+            "-m", &tool_models_dir().to_string_lossy(),
             "-f", &args.format,
             "-v",
         ]);
@@ -1898,7 +1967,8 @@ async fn subtitle_video(app: AppHandle, args: SubtitleArgs) -> Result<(), String
         let model = if Path::new(&args.model).is_file() {
             PathBuf::from(&args.model)
         } else {
-            models_dir().join(format!("{}.bin", args.model))
+            find_model_file(&format!("{}.bin", args.model))
+                .ok_or_else(|| format!("GGML-модель {} не найдена", args.model))?
         };
         if !model.is_file() {
             return Err(format!("GGML-модель {} не найдена", args.model));
@@ -1961,13 +2031,11 @@ async fn subtitle_video(app: AppHandle, args: SubtitleArgs) -> Result<(), String
         match args.denoise.as_str() {
             "afftdn" => af.push("afftdn".to_string()),
             "arnndn" => {
-                let model_file = std::fs::read_dir(models_dir())
-                    .ok()
-                    .and_then(|rd| {
-                        rd.flatten()
-                            .map(|e| e.path())
-                            .find(|p| p.extension().and_then(|x| x.to_str()) == Some("model"))
-                    })
+                let model_file = model_dirs()
+                    .into_iter()
+                    .flat_map(|dir| std::fs::read_dir(dir).ok().into_iter().flatten().flatten())
+                    .map(|e| e.path())
+                    .find(|p| p.extension().and_then(|x| x.to_str()) == Some("model"))
                     .ok_or_else(|| "arnndn-модель (*.model) не найдена в models/".to_string())?;
                 af.push(format!("arnndn=model={}", model_file.to_string_lossy()));
             }
@@ -2404,7 +2472,7 @@ async fn download_model(app: AppHandle, id: String) -> Result<(), String> {
             .find(|e| e.id == id)
             .ok_or("модель не найдена в каталоге")?;
         let client = reqwest::Client::builder()
-            .user_agent("RTX-Media-Master/4.2.1")
+            .user_agent("RTX-Media-Master/4.2.3")
             .build()
             .map_err(|e| e.to_string())?;
         for file in &entry.files {

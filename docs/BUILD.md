@@ -1,4 +1,4 @@
-# Сборка из исходников (v4.2.2)
+# Сборка из исходников (v4.2.3)
 
 RTX Media Master — приложение на **Tauri 2 + React 19 + TypeScript + Rust**. Вся оркестрация обработки видео выполняется нативным Rust-кодом в `src-tauri`; внешние утилиты запускаются как дочерние процессы без консольных окон.
 
@@ -21,9 +21,9 @@ RTX Media Master — приложение на **Tauri 2 + React 19 + TypeScript
 - `whisper-cli.exe` и DLL-библиотеки whisper.cpp
 - `rtx_engine-x86_64-pc-windows-msvc.exe` и его `_internal/`
 
-Начиная с v4.2.2 веса моделей **не включаются в установщик**: `models/` отсутствует в `bundle.resources`. Модели RIFE, Real-ESRGAN и Whisper GGML скачиваются пользователем через «Диагностика → Менеджер моделей» с проверкой SHA-256. Для локальной разработки модели можно положить в `rtx-media-master/src-tauri/binaries/models/`.
+Начиная с v4.2.3 веса моделей **не включаются в установщик**: `models/` отсутствует в `bundle.resources`. Модели RIFE, Real-ESRGAN и Whisper GGML скачиваются пользователем через «Диагностика → Менеджер моделей» с проверкой SHA-256. Для локальной разработки модели можно положить в `rtx-media-master/src-tauri/binaries/models/` — сканер видит этот каталог только для чтения.
 
-При сборке `tauri.conf.json` раскладывает бинарники по категориям `bin/` и `engine/` рядом с `rtx-media-master.exe`; папка `models/` создаётся менеджером моделей при первом скачивании.
+При сборке `tauri.conf.json` раскладывает бинарники по категориям `bin/` и `engine/` рядом с `rtx-media-master.exe`. Скачанные модели попадают в пользовательский каталог `%LOCALAPPDATA%\RTX Media Master\Models`, который создаётся менеджером моделей при первом скачивании: установщик работает с правами администратора, а обычный запуск — нет, поэтому писать рядом с exe нельзя.
 
 ## Разработка
 
@@ -44,7 +44,7 @@ npm run tauri build
 Готовый установщик появится по пути:
 
 ```
-rtx-media-master/src-tauri/target/release/bundle/nsis/RTX Media Master v4.2.2 — Novator Edition_4.2.2_x64-setup.exe
+rtx-media-master/src-tauri/target/release/bundle/nsis/RTX Media Master v4.2.3 — Novator Edition_4.2.3_x64-setup.exe
 ```
 
 Проверка перед коммитом:

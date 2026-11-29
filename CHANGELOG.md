@@ -10,6 +10,13 @@ All notable changes are documented here. Versions follow [Semantic Versioning](h
 
 ## English
 
+### 4.2.3 — Novator Edition (writable model storage)
+
+**Fixed**
+
+- **Model downloads in a per-machine install.** Models are now stored in the writable user folder `%LOCALAPPDATA%\RTX Media Master\Models` instead of next to `rtx-media-master.exe`. The NSIS installer runs with administrator rights, but the application normally does not, so creating `models/` in Program Files failed with `Отказано в доступе (os error 5)`. Downloads, SHA-256 verification, deletion and installed-state checks all use this user folder.
+- **Model discovery.** The scanner and the AI/Whisper pipelines read both the user folder and read-only bundled/development folders, so preinstalled models remain visible without making Program Files writable. CLI tools receive the user folder when it contains models and fall back to a bundled folder otherwise.
+
 ### 4.2.2 — Novator Edition (reference release)
 
 **Added**
@@ -77,6 +84,13 @@ All notable changes are documented here. Versions follow [Semantic Versioning](h
 <a id="русский"></a>
 
 ## Русский
+
+### 4.2.3 — Novator Edition (доступное хранилище моделей)
+
+**Исправлено**
+
+- **Загрузка моделей при установке для всех пользователей.** Модели теперь хранятся в доступной для записи папке `%LOCALAPPDATA%\RTX Media Master\Models`, а не рядом с `rtx-media-master.exe`. Установщик NSIS работает с правами администратора, а обычный запуск приложения — нет, поэтому создание `models/` в Program Files падало с `Отказано в доступе (os error 5)`. Загрузка, проверка SHA-256, удаление и определение установленных моделей используют пользовательскую папку.
+- **Поиск моделей.** Сканер и конвейеры AI/Whisper читают и пользовательскую папку, и встроенные/разработческие каталоги только для чтения: уже имеющиеся модели остаются видимыми, но Program Files не требует прав записи. Внешние CLI получают пользовательскую папку, если в ней есть модели, иначе — встроенную.
 
 ### 4.2.2 — Novator Edition (эталонный релиз)
 

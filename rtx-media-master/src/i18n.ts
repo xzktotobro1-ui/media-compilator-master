@@ -253,7 +253,7 @@ const en: Record<string, string> = {
   "данные из ffprobe": "data from ffprobe",
   "Выход:": "Output:",
   "по системным кодектам": "via system codecs",
-  // v4.2.2 — online model manager and exact-size proxy
+  // v4.2.3 — online model manager and exact-size proxy
   "Менеджер моделей": "Model manager",
   "Онлайн-каталог моделей": "Online model catalog",
   "Доступные модели": "Available models",

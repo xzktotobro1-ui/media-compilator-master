@@ -2,7 +2,7 @@
   <img src="../docs/branding/app-icon.png" alt="RTX Media Master" width="120" />
 </p>
 
-# RTX Media Master v4.2.2 — Novator Edition
+# RTX Media Master v4.2.3 — Novator Edition
 
 Десктопная студия видео на **Tauri 2 + React 19 + TypeScript + Rust**. Оркестрация процессов, мониторинг и вызовы инструментов реализованы нативно в `src-tauri`, без устаревшего Python-слоя.
 
@@ -12,7 +12,7 @@
 - **Сравнение** — два локальных видеопотока, шторка, зум, покадровая перемотка, SSIM/PSNR/VMAF через `ffmpeg`.
 - **Диагностика** — GPU из `nvidia-smi`, реальные null-тесты энкодеров, проверки CLI/фильтров, сканер моделей с точным размером на диске и онлайн-менеджер моделей со скачиванием, скоростью и проверкой SHA-256.
 - **Пресеты и Watch Folder** — пользовательские пресеты, импорт/экспорт JSON, авто-добавление файлов через `notify`.
-- **AI Апскейл** — Real-ESRGAN 2x/3x/4x и интерполяция RIFE с реальными моделями из `models/`.
+- **AI Апскейл** — Real-ESRGAN 2x/3x/4x и интерполяция RIFE с реальными моделями из `%LOCALAPPDATA%\RTX Media Master\Models`.
 - **Субтитры** — whisper.cpp, 11 языков, режимы `.srt` / софтсабы / хардсабы, аудио-кодеки и фильтры.
 - **Таймлайн** — Trim со stream copy, Auto-Crop через `cropdetect`, поворот/масштаб, GIF и WebP.
 - **О программе** — логотип, стек, автор, ссылки на GitHub, MIT-лицензия и NOTICE.
@@ -39,15 +39,15 @@ npm.cmd run build
 npm.cmd run tauri build
 ```
 
-Инсталлятор: `src-tauri/target/release/bundle/nsis/RTX Media Master v4.2.2 — Novator Edition_4.2.2_x64-setup.exe` (лёгкий — без весов моделей).
+Инсталлятор: `src-tauri/target/release/bundle/nsis/RTX Media Master v4.2.3 — Novator Edition_4.2.3_x64-setup.exe` (лёгкий — без весов моделей).
 
 ## Размещение файлов после установки
 
 - `bin/` — `ffmpeg.exe`, `ffprobe.exe`, `rife-ncnn-vulkan.exe`, `realesrgan-ncnn-vulkan.exe`, `whisper-cli.exe`, DLL и `vcomp140.dll`;
 - `engine/` — `rtx_engine.exe` и `_internal/`;
-- `models/` — создаётся менеджером моделей при первом скачивании (RIFE, Real-ESRGAN, Whisper GGML); в установщик не входит.
+- `%LOCALAPPDATA%\RTX Media Master\Models` — создаётся менеджером моделей при первом скачивании (RIFE, Real-ESRGAN, Whisper GGML); в установщик не входит.
 
-Rust ищет инструменты относительно каталога исполняемого файла. Все дочерние процессы запускаются с `CREATE_NO_WINDOW`.
+Rust ищет инструменты относительно каталога исполняемого файла, а модели — в пользовательском каталоге: установщик требует права администратора, обычный запуск — нет. Все дочерние процессы запускаются с `CREATE_NO_WINDOW`.
 
 ## Честные ограничения
 
