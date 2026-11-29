@@ -4,7 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open, save } from "@tauri-apps/plugin-dialog";
-import { openPath } from "@tauri-apps/plugin-opener";
+import { openPath, openUrl } from "@tauri-apps/plugin-opener";
 import { sendNotification } from "@tauri-apps/plugin-notification";
 import { AnimatePresence, motion } from "framer-motion";
 import {
@@ -49,6 +49,7 @@ import {
 } from "lucide-react";
 import { Badge, Button, Card, Field, Input, Progress, SectionTitle, Select, Sparkline, Toggle, cn } from "./components/ui";
 import appLogo from "./assets/logo.png";
+import { getLang, setLang, t, type Lang } from "./i18n";
 import "./App.css";
 
 type GpuInfo = {
@@ -67,7 +68,9 @@ type CodecInfo = { name: string; available: boolean; hardware: boolean; note: st
 type ToolPaths = { ffmpeg: string; ffprobe: string; rife: string; models: string; engine: string };
 type TargetBitrate = { videoKbps: number; audioKbps: number; overheadKbps: number; totalKbps: number };
 type ColorInfo = { primaries: string; transfer: string; space: string; range: string; pixFmt: string };
-type ModelInfo = { name: string; kind: string; path: string; size_mb: number };
+type ModelInfo = { name: string; kind: string; path: string; size_mb: number; size_bytes: number };
+type DiagnosticEntry = { name: string; available: boolean; detail: string };
+type ExtendedDiagnostics = { components: DiagnosticEntry[]; filters: DiagnosticEntry[]; models: ModelInfo[] };
 type UpscaleArgs = { input: string; output: string; model: string; scale: number; tile: number; format: string };
 type RifeArgs = { input: string; output: string; model: string; factor: number; format: string };
 type SubtitleArgs = {
@@ -195,6 +198,7 @@ const TABS: { label: string; icon: LucideIcon }[] = [
   { label: "Субтитры", icon: Captions },
   { label: "Таймлайн", icon: Scissors },
   { label: "Журнал", icon: ScrollText },
+  { label: "О программе", icon: ShieldCheck },
 ];
 
 function rate(value?: string): number {
@@ -246,6 +250,7 @@ function parseLogLine(line: string): LogEntry {
 }
 
 export default function App() {
+  const [lang, setLangState] = useState<Lang>(getLang());
   const [tab, setTab] = useState(0);
   const [gpu, setGpu] = useState<GpuInfo | null>(null);
   const [gpuHistory, setGpuHistory] = useState<number[]>([]);
@@ -323,6 +328,10 @@ export default function App() {
   const [editMode, setEditMode] = useState("video");
   const [editFps, setEditFps] = useState(15);
   const [editAudio, setEditAudio] = useState(true);
+  const [extended, setExtended] = useState<ExtendedDiagnostics | null>(null);
+  const [appVersion, setAppVersion] = useState("4.2.0");
+  const [licenseText, setLicenseText] = useState("");
+  const [noticeText, setNoticeText] = useState("");
   const videoARef = useRef<HTMLVideoElement>(null);
   const videoBRef = useRef<HTMLVideoElement>(null);
   const encodeStartRef = useRef<number>(0);
@@ -334,7 +343,18 @@ export default function App() {
   const settingsRef = useRef<Settings>(DEFAULT_SETTINGS);
   const startItemRef = useRef<(item: QueueItem, testSeconds?: number) => Promise<void>>(async () => {});
   const addWatchFileRef = useRef<(path: string) => void>(() => {});
+  const navRef = useRef<HTMLElement>(null);
   const win = useMemo(() => getCurrentWindow(), []);
+
+  const toggleLang = () => {
+    const next: Lang = lang === "ru" ? "en" : "ru";
+    setLang(next);
+    setLangState(next);
+  };
+
+  useEffect(() => {
+    navRef.current?.querySelector(`[data-tab="${tab}"]`)?.scrollIntoView({ inline: "nearest", block: "nearest" });
+  }, [tab]);
 
   const set = <K extends keyof Settings>(key: K, value: Settings[K]) =>
     setSettings((prev) => ({ ...prev, [key]: value }));
@@ -369,6 +389,10 @@ export default function App() {
     invoke<SystemInfo>("system_info").then((v) => alive && setSystem(v)).catch(() => {});
     invoke<CodecInfo[]>("ffmpeg_codec_matrix").then((v) => alive && setCodecMatrix(v)).catch(() => {});
     invoke<ToolPaths>("tool_paths").then((v) => alive && setToolPaths(v)).catch(() => {});
+    invoke<ExtendedDiagnostics>("extended_diagnostics").then((v) => alive && setExtended(v)).catch(() => {});
+    invoke<string>("app_version").then((v) => alive && setAppVersion(v)).catch(() => {});
+    invoke<string>("license_text").then((v) => alive && setLicenseText(v)).catch(() => {});
+    invoke<string>("notice_text").then((v) => alive && setNoticeText(v)).catch(() => {});
     invoke<ModelInfo[]>("list_models")
       .then((v) => {
         if (!alive) return;
@@ -523,18 +547,18 @@ export default function App() {
           try {
             sendNotification({
               title: "RTX Media Master — готово",
-              body: next ? `Готово: ${finished?.name ?? "файл"}` : "Очередь обработана",
+              body: next ? `${t("Готово: ")}${finished?.name ?? t("файл")}` : t("Очередь обработана"),
             });
           } catch {
             /* уведомления могут быть отключены системой */
           }
         } else {
           setStage("Ошибка");
-          setError(`Задача завершилась с кодом ${code}`);
+          setError(`${t("Задача завершилась с кодом ")}${code}`);
           try {
             sendNotification({
               title: "RTX Media Master — ошибка",
-              body: `Код завершения: ${code}`,
+              body: `${t("Код завершения: ")}${code}`,
             });
           } catch {
             /* уведомления могут быть отключены системой */
@@ -770,11 +794,11 @@ export default function App() {
     if (runningRef.current) return;
     const output = aiOutputPath();
     if (!aiInput || !output) {
-      setError("Сначала выберите видео");
+      setError(t("Сначала выберите видео"));
       return;
     }
     if (!aiModel) {
-      setError("Нет доступной модели для выбранного режима");
+      setError(t("Нет доступной модели для выбранного режима"));
       return;
     }
     setError(null);
@@ -819,7 +843,7 @@ export default function App() {
   const useQueueForSub = () => {
     const item = queueRef.current[0] ?? queue[0];
     if (!item) {
-      setError("Очередь пуста");
+      setError(t("Очередь пуста"));
       return;
     }
     setSubInput(item.path);
@@ -839,11 +863,11 @@ export default function App() {
     if (runningRef.current) return;
     const output = subOutputPath();
     if (!subInput || !output) {
-      setError("Сначала выберите видео");
+      setError(t("Сначала выберите видео"));
       return;
     }
     if (!subModel) {
-      setError("Нет доступной модели Whisper");
+      setError(t("Нет доступной модели Whisper"));
       return;
     }
     setError(null);
@@ -925,7 +949,7 @@ export default function App() {
     if (runningRef.current) return;
     const output = editOutputPath();
     if (!editInput || !output) {
-      setError("Сначала выберите видео");
+      setError(t("Сначала выберите видео"));
       return;
     }
     setError(null);
@@ -1095,17 +1119,26 @@ export default function App() {
           <img src={appLogo} alt="RTX Media Master" className="h-9 w-9 shrink-0 rounded-lg object-cover" />
           <div className="leading-tight">
             <div className="text-[13px] font-semibold tracking-tight text-white">RTX Media Master</div>
-            <div className="text-[10px] uppercase tracking-[0.18em] text-emerald-400">Novator Edition · v4.1</div>
+            <div className="text-[10px] uppercase tracking-[0.18em] text-emerald-400">Novator Edition · v{appVersion}</div>
           </div>
         </div>
 
-        <nav className="flex min-w-0 flex-1 items-center justify-center gap-0.5 rounded-2xl border border-white/[0.06] bg-white/[0.03] p-1" data-tauri-drag-region>
+        <nav
+          ref={navRef}
+          className="hide-scrollbar flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto rounded-2xl border border-white/[0.06] bg-white/[0.03] p-1"
+          onWheel={(e) => {
+            if (navRef.current) navRef.current.scrollLeft += e.deltaY;
+          }}
+          data-tauri-drag-region
+        >
           {TABS.map(({ label, icon: Icon }, i) => (
             <button
               key={label}
+              data-tab={i}
+              title={t(label)}
               onClick={() => setTab(i)}
               className={cn(
-                "relative flex items-center gap-1.5 whitespace-nowrap rounded-xl px-2.5 py-2 text-xs font-medium transition-colors",
+                "relative flex shrink-0 items-center gap-1 whitespace-nowrap rounded-xl px-2 py-2 text-[11px] font-medium transition-colors",
                 tab === i ? "text-white" : "text-zinc-500 hover:text-zinc-200",
               )}
             >
@@ -1117,14 +1150,22 @@ export default function App() {
                 />
               )}
               <Icon size={14} className="relative z-10" />
-              <span className="relative z-10 whitespace-nowrap">{label}</span>
+              <span className="relative z-10 whitespace-nowrap">{t(label)}</span>
             </button>
           ))}
         </nav>
 
         <div className="flex shrink-0 items-center gap-3">
+          <button
+            type="button"
+            onClick={toggleLang}
+            className="flex h-8 shrink-0 items-center rounded-lg border border-white/[0.08] bg-white/[0.03] px-2 text-[11px] font-semibold tracking-wide text-zinc-300 transition-colors hover:bg-white/10 hover:text-white"
+            title="RU / EN"
+          >
+            {lang === "ru" ? "RU" : "EN"}
+          </button>
           <div
-            title={gpu ? `${gpu.name} · ${gpu.temperature_c ?? "N/A"}°C · ${gpu.utilization_gpu ?? "N/A"}% · ${gpu.memory_used_mb ?? "N/A"}/${gpu.memory_total_mb ?? "N/A"} MB` : "GPU недоступен"}
+            title={gpu ? `${gpu.name} · ${gpu.temperature_c ?? "N/A"}°C · ${gpu.utilization_gpu ?? "N/A"}% · ${gpu.memory_used_mb ?? "N/A"}/${gpu.memory_total_mb ?? "N/A"} MB` : t("GPU недоступен")}
             className="hidden min-w-0 max-w-[190px] items-center gap-1.5 truncate rounded-xl border border-white/[0.06] bg-white/[0.03] px-2 py-1.5 xl:flex"
           >
             <Gauge size={13} className="shrink-0 text-emerald-400" />
@@ -1136,13 +1177,13 @@ export default function App() {
             <span className="tabular shrink-0 font-mono text-[11px] text-zinc-400">{gpu?.utilization_gpu ?? "N/A"}%</span>
             <span className="tabular shrink-0 font-mono text-[11px] text-zinc-400">{gpu?.memory_used_mb ?? "N/A"}M</span>
           </div>
-          <Button variant="ghost" size="icon" title="Открыть выходную папку" onClick={openOutput}>
+          <Button variant="ghost" size="icon" title={t("Открыть выходную папку")} onClick={openOutput}>
             <FolderOpen size={16} />
           </Button>
           <div className="flex shrink-0 items-center gap-0.5">
-            <button type="button" aria-label="Свернуть" onClick={() => void win.minimize()} className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-zinc-400 hover:bg-white/10 hover:text-white"><Minus size={14} /></button>
-            <button type="button" aria-label="Развернуть" onClick={() => void win.toggleMaximize()} className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-zinc-400 hover:bg-white/10 hover:text-white"><Maximize2 size={13} /></button>
-            <button type="button" aria-label="Закрыть" onClick={() => void win.close()} className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-zinc-400 hover:bg-red-500/20 hover:text-red-300"><X size={15} /></button>
+            <button type="button" aria-label={t("Свернуть")} onClick={() => void win.minimize()} className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-zinc-400 hover:bg-white/10 hover:text-white"><Minus size={14} /></button>
+            <button type="button" aria-label={t("Развернуть")} onClick={() => void win.toggleMaximize()} className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-zinc-400 hover:bg-white/10 hover:text-white"><Maximize2 size={13} /></button>
+            <button type="button" aria-label={t("Закрыть")} onClick={() => void win.close()} className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-zinc-400 hover:bg-red-500/20 hover:text-red-300"><X size={15} /></button>
           </div>
         </div>
       </header>
@@ -1178,8 +1219,8 @@ export default function App() {
                       <div className="mb-3 flex h-9 w-9 items-center justify-center rounded-xl bg-white/[0.06] text-emerald-300 group-hover:bg-emerald-500/15">
                         <Icon size={18} />
                       </div>
-                      <div className="text-sm font-medium text-zinc-100">{title}</div>
-                      <div className="mt-1 text-[11px] text-zinc-500">{subtitle}</div>
+                      <div className="text-sm font-medium text-zinc-100">{t(title)}</div>
+                      <div className="mt-1 text-[11px] text-zinc-500">{t(subtitle)}</div>
                       {activePreset === id && <Check size={14} className="absolute right-3 top-3 text-emerald-400" />}
                     </Card>
                   ))}
@@ -1188,20 +1229,20 @@ export default function App() {
                 <Card className="p-4">
                   <div className="flex items-center justify-between">
                     <div>
-                      <div className="text-sm font-medium text-zinc-100">Очередь</div>
-                      <div className="text-[11px] text-zinc-500">{queue.length} файлов · данные из ffprobe</div>
+                      <div className="text-sm font-medium text-zinc-100">{t("Очередь")}</div>
+                      <div className="text-[11px] text-zinc-500">{queue.length} {t("файлов")} · {t("данные из ffprobe")}</div>
                     </div>
                     <div className="flex gap-2">
-                      <Button variant="outline" size="sm" onClick={async () => { const d = await open({ directory: true }); if (d) set("outputDir", d); }}><FolderOpen size={13} /> Выходная папка</Button>
-                      <Button variant="primary" size="sm" onClick={addFiles}><Plus size={14} /> Добавить видео</Button>
+                      <Button variant="outline" size="sm" onClick={async () => { const d = await open({ directory: true }); if (d) set("outputDir", d); }}><FolderOpen size={13} />{t("Выходная папка")}</Button>
+                      <Button variant="primary" size="sm" onClick={addFiles}><Plus size={14} />{t("Добавить видео")}</Button>
                     </div>
                   </div>
 
                   {queue.length === 0 ? (
                     <button onClick={addFiles} className="mt-4 flex w-full flex-col items-center gap-2 rounded-xl border border-dashed border-white/10 py-12 text-zinc-500 transition-colors hover:border-emerald-400/40 hover:bg-emerald-500/5">
                       <Film size={28} />
-                      <span className="text-sm text-zinc-300">Перетащите файлы или нажмите для выбора</span>
-                      <span className="text-[11px]">реальные метаданные извлекаются через ffprobe</span>
+                      <span className="text-sm text-zinc-300">{t("Перетащите файлы или нажмите для выбора")}</span>
+                      <span className="text-[11px]">{t("реальные метаданные извлекаются через ffprobe")}</span>
                     </button>
                   ) : (
                     <div className="mt-4 space-y-2">
@@ -1227,10 +1268,10 @@ export default function App() {
                             </div>
                           </div>
                           <div className="flex items-center gap-2">
-                            <Input type="number" value={item.trimIn} onChange={(e) => setQueue((p) => p.map((q) => q.id === item.id ? { ...q, trimIn: Number(e.target.value) } : q))} className="w-16" title="Trim In, сек" />
-                            <Input type="number" value={item.trimOut ?? ""} onChange={(e) => setQueue((p) => p.map((q) => q.id === item.id ? { ...q, trimOut: e.target.value === "" ? null : Number(e.target.value) } : q))} className="w-16" title="Trim Out, сек" />
-                            <Button variant="ghost" size="icon" title="Тест 5 сек" onClick={() => startRender(5)}><Timer size={14} /></Button>
-                            <Button variant="ghost" size="icon" title="Удалить" onClick={() => removeItem(item.id)}><Trash2 size={14} /></Button>
+                            <Input type="number" value={item.trimIn} onChange={(e) => setQueue((p) => p.map((q) => q.id === item.id ? { ...q, trimIn: Number(e.target.value) } : q))} className="w-16" title={t("Trim In, сек")} />
+                            <Input type="number" value={item.trimOut ?? ""} onChange={(e) => setQueue((p) => p.map((q) => q.id === item.id ? { ...q, trimOut: e.target.value === "" ? null : Number(e.target.value) } : q))} className="w-16" title={t("Trim Out, сек")} />
+                            <Button variant="ghost" size="icon" title={t("Тест 5 сек")} onClick={() => startRender(5)}><Timer size={14} /></Button>
+                            <Button variant="ghost" size="icon" title={t("Удалить")} onClick={() => removeItem(item.id)}><Trash2 size={14} /></Button>
                           </div>
                         </Card>
                       ))}
@@ -1239,13 +1280,13 @@ export default function App() {
                 </Card>
 
                 <Card className="p-4">
-                  <SectionTitle title="Прогресс" subtitle="Только реальные данные из вывода процесса" right={<Badge tone={running ? "emerald" : "default"}>{stage}</Badge>} />
+                  <SectionTitle title={t("Прогресс")} subtitle={t("Только реальные данные из вывода процесса")} right={<Badge tone={running ? "emerald" : "default"}>{t(stage)}</Badge>} />
                   <Progress value={progress} />
                   <div className="mt-3 grid grid-cols-4 gap-3 font-mono text-[11px] text-zinc-500">
-                    <div>Скорость: <span className="text-zinc-200">{speed}</span></div>
+                    <div>{t("Скорость:")}<span className="text-zinc-200">{speed}</span></div>
                     <div>ETA: <span className="text-zinc-200">{eta}</span></div>
-                    <div>Стадия: <span className="text-zinc-200">{stage}</span></div>
-                    <div>Кодек: <span className="text-zinc-200">{settings.codec}</span></div>
+                    <div>{t("Стадия:")}<span className="text-zinc-200">{t(stage)}</span></div>
+                    <div>{t("Кодек:")}<span className="text-zinc-200">{settings.codec}</span></div>
                   </div>
                 </Card>
               </div>
@@ -1253,12 +1294,12 @@ export default function App() {
 
             {tab === 1 && (
               <div className="space-y-4">
-                <SectionTitle title="Студия сравнения До / После" subtitle="Локальный HTTP-поток с поддержкой Range · WebView2 надёжно играет MP4/H.264; MKV/HEVC — по системным кодекам" />
+                <SectionTitle title={t("Студия сравнения До / После")} subtitle={t("Локальный HTTP-поток с поддержкой Range · WebView2 надёжно играет MP4/H.264; MKV/HEVC — по системным кодекам")} />
                 <div className="flex flex-wrap gap-2">
-                  <Button variant="outline" size="sm" onClick={() => pickCompare("a")}><Upload size={13} /> Оригинал</Button>
-                  <Button variant="outline" size="sm" onClick={() => pickCompare("b")}><Upload size={13} /> Результат</Button>
-                  <Button variant="ghost" size="sm" onClick={() => stepFrame(-1)}>-1 кадр</Button>
-                  <Button variant="ghost" size="sm" onClick={() => stepFrame(1)}>+1 кадр</Button>
+                  <Button variant="outline" size="sm" onClick={() => pickCompare("a")}><Upload size={13} />{t("Оригинал")}</Button>
+                  <Button variant="outline" size="sm" onClick={() => pickCompare("b")}><Upload size={13} />{t("Результат")}</Button>
+                  <Button variant="ghost" size="sm" onClick={() => stepFrame(-1)}>{t("-1 кадр")}</Button>
+                  <Button variant="ghost" size="sm" onClick={() => stepFrame(1)}>{t("+1 кадр")}</Button>
                   <Select value={playbackSpeed} onChange={(e) => { const v = Number(e.target.value); setPlaybackSpeed(v); [videoARef.current, videoBRef.current].forEach((x) => x && (x.playbackRate = v)); }}>
                     <option value={0.25}>0.25x</option><option value={0.5}>0.5x</option><option value={1}>1x</option>
                   </Select>
@@ -1270,28 +1311,28 @@ export default function App() {
                     if (syncPlay) players.forEach((v) => v?.pause());
                     else players.forEach((v) => v?.play().catch(() => {}));
                     setSyncPlay(!syncPlay);
-                  }}>{syncPlay ? <Pause size={13} /> : <Play size={13} />} {syncPlay ? "Пауза" : "Синхронно"}</Button>
+                  }}>{syncPlay ? <Pause size={13} /> : <Play size={13} />} {syncPlay ? t("Пауза") : t("Синхронно")}</Button>
                   <Button variant="primary" size="sm" onClick={runMetrics}><ScanLine size={13} /> SSIM / PSNR</Button>
                 </div>
                 <div className="relative overflow-hidden rounded-2xl border border-white/[0.08] bg-black">
                   <div style={{ transform: `scale(${zoom})`, transformOrigin: "left center" }}>
                     <video ref={videoARef} src={videoA ?? undefined} controls className="h-[420px] w-full bg-black object-contain" />
-                    <Badge className="absolute left-3 top-3">Оригинал</Badge>
+                    <Badge className="absolute left-3 top-3">{t("Оригинал")}</Badge>
                   </div>
                   <div
                     className="absolute inset-0"
                     style={{ clipPath: `inset(0 ${100 - divider}% 0 0)`, transform: `scale(${zoom})`, transformOrigin: "left center" }}
                   >
                     <video ref={videoBRef} src={videoB ?? undefined} muted className="pointer-events-none h-[420px] w-full bg-black object-contain" />
-                    <Badge tone="emerald" className="absolute left-3 bottom-3">После</Badge>
+                    <Badge tone="emerald" className="absolute left-3 bottom-3">{t("После")}</Badge>
                   </div>
                   <div className="pointer-events-none absolute inset-y-0 w-px bg-emerald-400/70" style={{ left: `${divider}%` }} />
                   <input type="range" min={0} max={100} value={divider} onChange={(e) => setDivider(Number(e.target.value))} className="absolute inset-x-4 bottom-3 z-10 opacity-30 hover:opacity-100" />
                 </div>
                 <Card className="p-4">
-                  <div className="text-sm font-medium">Объективные метрики</div>
+                  <div className="text-sm font-medium">{t("Объективные метрики")}</div>
                   <div className="mt-2 font-mono text-xs text-zinc-400">
-                    {metrics ? <div className="flex flex-wrap gap-6"><span>SSIM: <span className="text-emerald-300">{metrics.ssim}</span></span><span>PSNR: <span className="text-cyan-300">{metrics.psnr}</span></span><span>VMAF: <span className="text-amber-300">{metrics.vmaf === null ? "нет libvmaf" : metrics.vmaf.toFixed(3)}</span></span></div> : "Нажмите «SSIM / PSNR» для реального расчета через ffmpeg"}
+                    {metrics ? <div className="flex flex-wrap gap-6"><span>SSIM: <span className="text-emerald-300">{metrics.ssim}</span></span><span>PSNR: <span className="text-cyan-300">{metrics.psnr}</span></span><span>VMAF: <span className="text-amber-300">{metrics.vmaf === null ? t("нет libvmaf") : metrics.vmaf.toFixed(3)}</span></span></div> : t("Нажмите «SSIM / PSNR» для реального расчета через ffmpeg")}
                   </div>
                   {queue.length > 0 && <div className="mt-2 font-mono text-[11px] text-zinc-500">Вес original: {queue[0].sizeMb.toFixed(1)} MB · битрейт: {queue[0].bitrateKbps} kbps</div>}
                 </Card>
@@ -1301,16 +1342,16 @@ export default function App() {
             {tab === 2 && (
               <div className="grid grid-cols-2 gap-4">
                 <Card className="p-5">
-                  <SectionTitle title="GPU Core / Энкодер / VRAM / Температура" subtitle="Реальный опрос nvidia-smi" right={<Badge tone={gpu ? "emerald" : "red"}>{gpu ? "онлайн" : "N/A"}</Badge>} />
+                  <SectionTitle title={t("GPU Core / Энкодер / VRAM / Температура")} subtitle={t("Реальный опрос nvidia-smi")} right={<Badge tone={gpu ? "emerald" : "red"}>{gpu ? t("онлайн") : "N/A"}</Badge>} />
                   <div className="space-y-3">
-                    <div><div className="mb-1 flex justify-between text-[11px] text-zinc-500"><span>GPU загрузка</span><span className="tabular font-mono text-zinc-200">{gpu?.utilization_gpu ?? "N/A"}%</span></div><Sparkline values={gpuHistory} /></div>
+                    <div><div className="mb-1 flex justify-between text-[11px] text-zinc-500"><span>{t("GPU загрузка")}</span><span className="tabular font-mono text-zinc-200">{gpu?.utilization_gpu ?? "N/A"}%</span></div><Sparkline values={gpuHistory} /></div>
                     <div><div className="mb-1 flex justify-between text-[11px] text-zinc-500"><span>VRAM</span><span className="tabular font-mono text-zinc-200">{gpu?.memory_used_mb ?? "N/A"} MB</span></div><Sparkline values={vramHistory} color="#06b6d4" /></div>
-                    <div><div className="mb-1 flex justify-between text-[11px] text-zinc-500"><span>Температура</span><span className="tabular font-mono text-zinc-200">{gpu?.temperature_c ?? "N/A"}°C</span></div><Sparkline values={tempHistory} color="#f59e0b" /></div>
+                    <div><div className="mb-1 flex justify-between text-[11px] text-zinc-500"><span>{t("Температура")}</span><span className="tabular font-mono text-zinc-200">{gpu?.temperature_c ?? "N/A"}°C</span></div><Sparkline values={tempHistory} color="#f59e0b" /></div>
                   </div>
                 </Card>
 
                 <Card className="p-5">
-                  <SectionTitle title="Матрица кодеков" subtitle="Реальные null-тесты энкодеров ffmpeg" right={<Button size="sm" variant="ghost" onClick={checkEncoders}><RotateCcw size={13} /> Проверить</Button>} />
+                  <SectionTitle title={t("Матрица кодеков")} subtitle={t("Реальные null-тесты энкодеров ffmpeg")} right={<Button size="sm" variant="ghost" onClick={checkEncoders}><RotateCcw size={13} />{t("Проверить")}</Button>} />
                   <div className="grid grid-cols-2 gap-2">
                     {codecMatrix.map((c) => (
                       <div key={c.name} className="flex items-center justify-between gap-2 rounded-xl border border-white/[0.06] bg-white/[0.02] px-3 py-2">
@@ -1321,13 +1362,13 @@ export default function App() {
                         {c.available ? <CircleCheck size={15} className="shrink-0 text-emerald-400" /> : <CircleX size={15} className="shrink-0 text-zinc-600" />}
                       </div>
                     ))}
-                    {!codecMatrix.length && <div className="col-span-2 text-xs text-zinc-600">Проверка энкодеров…</div>}
+                    {!codecMatrix.length && <div className="col-span-2 text-xs text-zinc-600">{t("Проверка энкодеров…")}</div>}
                   </div>
                   {encoders && <pre className="mt-3 max-h-32 overflow-auto rounded-lg bg-black/40 p-2 font-mono text-[9px] text-zinc-600">{encoders.slice(0, 3000)}</pre>}
                 </Card>
 
                 <Card className="p-5">
-                  <SectionTitle title="Компоненты конвейера" subtitle="Проверка реальных путей" />
+                  <SectionTitle title={t("Компоненты конвейера")} subtitle={t("Проверка реальных путей")} />
                   <div className="space-y-2">
                     {components.map((c) => (
                       <div key={c.name} className="flex items-center gap-3 rounded-xl border border-white/[0.06] bg-white/[0.02] px-3 py-2">
@@ -1336,16 +1377,16 @@ export default function App() {
                         <span className="ml-auto truncate font-mono text-[10px] text-zinc-600">{c.detail}</span>
                       </div>
                     ))}
-                    {!components.length && <div className="text-xs text-zinc-600">Проверка…</div>}
+                    {!components.length && <div className="text-xs text-zinc-600">{t("Проверка…")}</div>}
                   </div>
                 </Card>
 
                 <Card className="p-5">
-                  <SectionTitle title="Паспорт системы" subtitle="sysinfo · nvidia-smi · vulkaninfo" right={<Cpu size={16} className="text-emerald-400" />} />
+                  <SectionTitle title={t("Паспорт системы")} subtitle="sysinfo · nvidia-smi · vulkaninfo" right={<Cpu size={16} className="text-emerald-400" />} />
                   <div className="space-y-2 text-xs">
                     {[
-                      ["ОС", system?.os], ["CPU", system?.cpu], ["RAM", system?.ram_gb ? `${system.ram_gb} GB` : undefined],
-                      ["Видеокарта", system?.gpu], ["Драйвер", system?.driver], ["Vulkan", system?.vulkan],
+                      [t("ОС"), system?.os], ["CPU", system?.cpu], ["RAM", system?.ram_gb ? `${system.ram_gb} GB` : undefined],
+                      [t("Видеокарта"), system?.gpu], [t("Драйвер"), system?.driver], ["Vulkan", system?.vulkan],
                     ].map(([k, v]) => (
                       <div key={String(k)} className="flex justify-between gap-4 border-b border-white/[0.04] pb-1.5">
                         <span className="text-zinc-500">{k}</span><span className="truncate text-right font-mono text-zinc-300">{v ?? "N/A"}</span>
@@ -1353,17 +1394,50 @@ export default function App() {
                     ))}
                   </div>
                 </Card>
+
+                <Card className="p-5">
+                  <SectionTitle title={t("Инструменты и фильтры")} subtitle={t("Реальные вызовы CLI и ffmpeg -filters")} />
+                  <div className="space-y-2">
+                    {[...(extended?.components ?? []), ...(extended?.filters ?? [])].map((c) => (
+                      <div key={c.name} className="flex items-start gap-3 rounded-xl border border-white/[0.06] bg-white/[0.02] px-3 py-2">
+                        {c.available ? <CircleCheck size={15} className="mt-0.5 shrink-0 text-emerald-400" /> : <CircleX size={15} className="mt-0.5 shrink-0 text-zinc-600" />}
+                        <div className="min-w-0">
+                          <div className="truncate text-xs text-zinc-200">{c.name}</div>
+                          <div className="truncate font-mono text-[10px] text-zinc-600">{c.detail}</div>
+                        </div>
+                      </div>
+                    ))}
+                    {!extended && <div className="text-xs text-zinc-600">{t("Проверка…")}</div>}
+                  </div>
+                </Card>
+
+                <Card className="p-5">
+                  <SectionTitle title={t("Сканер моделей")} subtitle={t("Реальный размер файлов на диске")} />
+                  <div className="max-h-64 space-y-2 overflow-auto pr-1">
+                    {(extended?.models ?? []).map((m) => (
+                      <div key={`${m.kind}:${m.name}`} className="flex items-center gap-3 rounded-xl border border-white/[0.06] bg-white/[0.02] px-3 py-2">
+                        <Badge tone={m.kind === "RIFE" ? "cyan" : m.kind === "Whisper" ? "violet" : "emerald"}>{m.kind}</Badge>
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate text-xs text-zinc-200">{m.name}</div>
+                          <div className="truncate font-mono text-[10px] text-zinc-600">{m.path}</div>
+                        </div>
+                        <span className="tabular shrink-0 font-mono text-[10px] text-zinc-400">{(m.size_bytes / (1024 * 1024)).toFixed(1)} MB</span>
+                      </div>
+                    ))}
+                    {!extended?.models.length && <div className="text-xs text-zinc-600">{t("Проверка…")}</div>}
+                  </div>
+                </Card>
               </div>
             )}
 
             {tab === 3 && (
               <div className="space-y-5">
-                <SectionTitle title="Пресеты и Автоматизация" subtitle="Сохранение в AppData · экспорт/импорт JSON · наблюдение за папкой" />
+                <SectionTitle title={t("Пресеты и Автоматизация")} subtitle={t("Сохранение в AppData · экспорт/импорт JSON · наблюдение за папкой")} />
                 <Card className="p-5">
                   <div className="flex flex-wrap gap-2">
-                    <Button variant="primary" size="sm" onClick={savePreset}><Plus size={13} /> Сохранить текущий</Button>
-                    <Button variant="outline" size="sm" onClick={exportPresets}><Download size={13} /> Экспорт JSON</Button>
-                    <Button variant="outline" size="sm" onClick={importPresets}><Upload size={13} /> Импорт JSON</Button>
+                    <Button variant="primary" size="sm" onClick={savePreset}><Plus size={13} />{t("Сохранить текущий")}</Button>
+                    <Button variant="outline" size="sm" onClick={exportPresets}><Download size={13} />{t("Экспорт JSON")}</Button>
+                    <Button variant="outline" size="sm" onClick={importPresets}><Upload size={13} />{t("Импорт JSON")}</Button>
                   </div>
                   <div className="mt-4 grid grid-cols-3 gap-3">
                     {Object.entries(customPresets).map(([name, cfg]) => (
@@ -1376,15 +1450,15 @@ export default function App() {
                         <Button size="icon" variant="ghost" onClick={() => setCustomPresets((p) => { const n = { ...p }; delete n[name]; return n; })}><Trash2 size={13} /></Button>
                       </Card>
                     ))}
-                    {!Object.keys(customPresets).length && <div className="col-span-3 text-xs text-zinc-600">Сохраненных пресетов нет</div>}
+                    {!Object.keys(customPresets).length && <div className="col-span-3 text-xs text-zinc-600">{t("Сохраненных пресетов нет")}</div>}
                   </div>
                 </Card>
 
                 <Card className="p-5">
-                  <SectionTitle title="Папка наблюдения" subtitle="Новые видеофайлы автоматически добавляются в очередь" right={<Button size="sm" variant="primary" onClick={startWatch}><FolderClock size={13} /> Выбрать папку</Button>} />
-                  <div className="font-mono text-xs text-zinc-500">{watchDir ?? "папка не выбрана"}</div>
+                  <SectionTitle title={t("Папка наблюдения")} subtitle={t("Новые видеофайлы автоматически добавляются в очередь")} right={<Button size="sm" variant="primary" onClick={startWatch}><FolderClock size={13} />{t("Выбрать папку")}</Button>} />
+                  <div className="font-mono text-xs text-zinc-500">{watchDir ?? t("папка не выбрана")}</div>
                   <div className="mt-3 max-h-48 space-y-1 overflow-auto rounded-xl bg-black/30 p-3 font-mono text-[10px] text-zinc-500">
-                    {watchEvents.length ? watchEvents.map((e, i) => <div key={i}>{e}</div>) : <div>событий нет</div>}
+                    {watchEvents.length ? watchEvents.map((e, i) => <div key={i}>{e}</div>) : <div>{t("событий нет")}</div>}
                   </div>
                 </Card>
               </div>
@@ -1393,33 +1467,33 @@ export default function App() {
             {tab === 5 && (
               <div className="space-y-4">
                 <SectionTitle
-                  title="Whisper: субтитры и аудио"
-                  subtitle="whisper-cli + GGML · WAV 16 кГц моно · реальный прогресс"
-                  right={<Button size="sm" variant="outline" onClick={reloadAi}>Обновить</Button>}
+                  title={t("Whisper: субтитры и аудио")}
+                  subtitle={t("whisper-cli + GGML · WAV 16 кГц моно · реальный прогресс")}
+                  right={<Button size="sm" variant="outline" onClick={reloadAi}>{t("Обновить")}</Button>}
                 />
                 <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
                   <Card className="p-4">
-                    <SectionTitle title="Источник" subtitle="Файл с диска или первый файл очереди" />
+                    <SectionTitle title={t("Источник")} subtitle={t("Файл с диска или первый файл очереди")} />
                     <div className="flex flex-wrap gap-2">
-                      <Button size="sm" onClick={pickSubInput}><Plus size={13} /> Выбрать видео</Button>
-                      <Button size="sm" variant="outline" onClick={useQueueForSub}>Из очереди</Button>
+                      <Button size="sm" onClick={pickSubInput}><Plus size={13} />{t("Выбрать видео")}</Button>
+                      <Button size="sm" variant="outline" onClick={useQueueForSub}>{t("Из очереди")}</Button>
                     </div>
-                    <div className="mt-3 break-all rounded-xl bg-black/40 p-3 font-mono text-[11px] text-zinc-400">{subInput || "файл не выбран"}</div>
+                    <div className="mt-3 break-all rounded-xl bg-black/40 p-3 font-mono text-[11px] text-zinc-400">{subInput || t("файл не выбран")}</div>
                     <div className="mt-3 space-y-1.5">
                       {toolStatus.filter((c) => /whisper/i.test(c.name)).length ? toolStatus.filter((c) => /whisper/i.test(c.name)).map((c, i) => (
                         <div key={i} className="flex items-center justify-between gap-2 text-xs">
                           <span className="truncate text-zinc-400">{c.name}</span>
-                          <Badge tone={c.available ? "emerald" : "red"}>{c.available ? c.detail || "OK" : c.detail || "не найден"}</Badge>
+                          <Badge tone={c.available ? "emerald" : "red"}>{c.available ? c.detail || "OK" : c.detail || t("не найден")}</Badge>
                         </div>
-                      )) : <div className="text-xs text-zinc-600">Проверка инструментов…</div>}
+                      )) : <div className="text-xs text-zinc-600">{t("Проверка инструментов…")}</div>}
                     </div>
                   </Card>
 
                   <Card className="p-4">
-                    <SectionTitle title="Обработка" subtitle="SRT рядом с файлом · softsub без перекодирования видео · hardsub через фильтр subtitles" />
+                    <SectionTitle title={t("Обработка")} subtitle={t("SRT рядом с файлом · softsub без перекодирования видео · hardsub через фильтр subtitles")} />
                     <div className="grid grid-cols-2 gap-3">
                       <div className="col-span-2">
-                        <Field label="Модель Whisper">
+                        <Field label={t("Модель Whisper")}>
                           <Select value={subModel} onChange={(e) => setSubModel(e.target.value)} className="w-full">
                             {models.filter((m) => m.kind === "Whisper").map((m) => (
                               <option key={m.path} value={m.name}>{m.name} · {m.size_mb.toFixed(1)} МБ</option>
@@ -1427,7 +1501,7 @@ export default function App() {
                           </Select>
                         </Field>
                       </div>
-                      <Field label="Язык">
+                      <Field label={t("Язык")}>
                         <Select value={subLanguage} onChange={(e) => setSubLanguage(e.target.value)}>
                           <option value="auto">auto</option>
                           <option value="ru">ru</option>
@@ -1440,14 +1514,14 @@ export default function App() {
                           <option value="ko">ko</option>
                         </Select>
                       </Field>
-                      <Field label="Режим">
+                      <Field label={t("Режим")}>
                         <Select value={subMode} onChange={(e) => setSubMode(e.target.value as "srt" | "soft" | "hard")}>
-                          <option value="srt">SRT рядом</option>
+                          <option value="srt">{t("SRT рядом")}</option>
                           <option value="soft">Softsub (mux)</option>
-                          <option value="hard">Hardsub (в видео)</option>
+                          <option value="hard">{t("Hardsub (в видео)")}</option>
                         </Select>
                       </Field>
-                      <Field label="Аудиокодек">
+                      <Field label={t("Аудиокодек")}>
                         <Select value={subAudioCodec} onChange={(e) => setSubAudioCodec(e.target.value)}>
                           <option value="copy">Copy</option>
                           <option value="aac">AAC</option>
@@ -1455,42 +1529,42 @@ export default function App() {
                           <option value="flac">FLAC</option>
                         </Select>
                       </Field>
-                      <Field label="Битрейт, kbps">
+                      <Field label={t("Битрейт, kbps")}>
                         <Input type="number" min={32} max={512} value={subAudioBitrate} onChange={(e) => setSubAudioBitrate(Number(e.target.value))} />
                       </Field>
-                      <Field label="Каналы">
+                      <Field label={t("Каналы")}>
                         <Select value={subChannels} onChange={(e) => setSubChannels(e.target.value)}>
-                          <option value="original">Исходные</option>
+                          <option value="original">{t("Исходные")}</option>
                           <option value="stereo">Stereo 2.0</option>
                           <option value="mono">Mono</option>
                         </Select>
                       </Field>
-                      <Field label="Шумоподавление">
+                      <Field label={t("Шумоподавление")}>
                         <Select value={subDenoise} onChange={(e) => setSubDenoise(e.target.value)}>
-                          <option value="none">Выкл</option>
+                          <option value="none">{t("Выкл")}</option>
                           <option value="afftdn">afftdn</option>
-                          <option value="arnndn">arnndn (нужна модель)</option>
+                          <option value="arnndn">{t("arnndn (нужна модель)")}</option>
                         </Select>
                       </Field>
                       <Toggle checked={subLoudnorm} onChange={setSubLoudnorm} label="Loudnorm −14 LUFS" />
-                      <Field label="Заголовок (опционально)">
-                        <Input value={subTitle} onChange={(e) => setSubTitle(e.target.value)} placeholder="Имя файла без тегов" />
+                      <Field label={t("Заголовок (опционально)")}>
+                        <Input value={subTitle} onChange={(e) => setSubTitle(e.target.value)} placeholder={t("Имя файла без тегов")} />
                       </Field>
                       {subMode === "hard" && (
                         <>
-                          <Field label="Размер шрифта">
+                          <Field label={t("Размер шрифта")}>
                             <Input type="number" min={8} max={96} value={subFontSize} onChange={(e) => setSubFontSize(Number(e.target.value))} />
                           </Field>
-                          <Field label="Цвет (ASS)">
+                          <Field label={t("Цвет (ASS)")}>
                             <Input value={subFontColor} onChange={(e) => setSubFontColor(e.target.value)} />
                           </Field>
                         </>
                       )}
                     </div>
-                    <div className="mt-3 break-all rounded-xl bg-black/40 p-3 font-mono text-[11px] text-zinc-500">Выход: {subOutputPath() || "—"}</div>
+                    <div className="mt-3 break-all rounded-xl bg-black/40 p-3 font-mono text-[11px] text-zinc-500t(">Выход: {subOutputPath() || ")—"}</div>
                     <div className="mt-3 flex gap-2">
-                      <Button size="sm" variant="primary" disabled={running} onClick={startSubtitle}><Captions size={13} /> Запустить</Button>
-                      <Button size="sm" variant="danger" disabled={!running} onClick={cancelRender}><Square size={13} /> Стоп</Button>
+                      <Button size="sm" variant="primary" disabled={running} onClick={startSubtitle}><Captions size={13} />{t("Запустить")}</Button>
+                      <Button size="sm" variant="danger" disabled={!running} onClick={cancelRender}><Square size={13} />{t("Стоп")}</Button>
                     </div>
                   </Card>
                 </div>
@@ -1500,64 +1574,64 @@ export default function App() {
             {tab === 6 && (
               <div className="space-y-4">
                 <SectionTitle
-                  title="Таймлайн: резка и монтаж"
-                  subtitle="Только реальные данные ffprobe и FFmpeg — stream copy отключается при любом фильтре"
-                  right={<Button variant="secondary" size="sm" onClick={() => void cancelRender()} disabled={!running}><Square size={13} /> Стоп</Button>}
+                  title={t("Таймлайн: резка и монтаж")}
+                  subtitle={t("Только реальные данные ffprobe и FFmpeg — stream copy отключается при любом фильтре")}
+                  right={<Button variant="secondary" size="sm" onClick={() => void cancelRender()} disabled={!running}><Square size={13} />{t("Стоп")}</Button>}
                 />
                 <div className="grid gap-4 xl:grid-cols-2">
                   <Card className="p-4">
-                    <div className="mb-3 text-sm font-medium text-zinc-200">Источник</div>
+                    <div className="mb-3 text-sm font-medium text-zinc-200">{t("Источник")}</div>
                     <div className="flex flex-wrap gap-2">
-                      <Button variant="secondary" size="sm" onClick={() => void pickEditInput()}><Film size={13} /> Выбрать видео</Button>
-                      <Button variant="ghost" size="sm" onClick={useQueueForEdit}>Из очереди</Button>
+                      <Button variant="secondary" size="sm" onClick={() => void pickEditInput()}><Film size={13} />{t("Выбрать видео")}</Button>
+                      <Button variant="ghost" size="sm" onClick={useQueueForEdit}>{t("Из очереди")}</Button>
                     </div>
-                    <p className="mt-3 break-all font-mono text-[11px] text-zinc-500">{editInput ?? "Файл не выбран"}</p>
+                    <p className="mt-3 break-all font-mono text-[11px] text-zinc-500">{editInput ?? t("Файл не выбран")}</p>
                     <div className="mt-4 grid grid-cols-2 gap-3">
-                      <Field label="In, сек">
+                      <Field label={t("In, сек")}>
                         <Input type="number" min={0} step={0.1} value={editTrimIn} onChange={(v) => setEditTrimIn(Number(v))} />
                       </Field>
-                      <Field label="Out, сек">
+                      <Field label={t("Out, сек")}>
                         <Input type="number" min={0} step={0.1} value={editTrimOut} onChange={(v) => setEditTrimOut(Number(v))} />
                       </Field>
                     </div>
                     <div className="mt-3">
-                      <Toggle checked={editStreamCopy} onChange={setEditStreamCopy} label="Stream copy (без перекодирования)" />
+                      <Toggle checked={editStreamCopy} onChange={setEditStreamCopy} label={t("Stream copy (без перекодирования)")} />
                     </div>
                     <div className="mt-4 flex items-center gap-2">
                       <Button variant="outline" size="sm" onClick={() => void detectEditCrop()} disabled={!editInput || running}><Crop size={13} /> Auto-Crop</Button>
                       <span className="text-[11px] text-zinc-500">
-                        {editCrop ? `${editCrop.width}×${editCrop.height}+${editCrop.x}+${editCrop.y} · ${editCrop.samples} проб` : "не обнаружено"}
+                        {editCrop ? `${editCrop.width}×${editCrop.height}+${editCrop.x}+${editCrop.y} · ${editCrop.samples} ${t("проб")}` : t("не обнаружено")}
                       </span>
                     </div>
                   </Card>
 
                   <Card className="p-4">
-                    <div className="mb-3 text-sm font-medium text-zinc-200">Обработка</div>
+                    <div className="mb-3 text-sm font-medium text-zinc-200">{t("Обработка")}</div>
                     <div className="grid grid-cols-2 gap-3">
-                      <Field label="Поворот / отражение">
+                      <Field label={t("Поворот / отражение")}>
                         <Select value={editRotate} onChange={(e) => setEditRotate(e.target.value)}>
-                          <option value="none">Без изменений</option>
-                          <option value="90cw">90° по часовой</option>
-                          <option value="90ccw">90° против часовой</option>
+                          <option value="none">{t("Без изменений")}</option>
+                          <option value="90cw">{t("90° по часовой")}</option>
+                          <option value="90ccw">{t("90° против часовой")}</option>
                           <option value="180">180°</option>
-                          <option value="fliph">Отразить по горизонтали</option>
-                          <option value="flipv">Отразить по вертикали</option>
+                          <option value="fliph">{t("Отразить по горизонтали")}</option>
+                          <option value="flipv">{t("Отразить по вертикали")}</option>
                         </Select>
                       </Field>
-                      <Field label="Разрешение">
+                      <Field label={t("Разрешение")}>
                         <Select value={editResolution} onChange={(e) => setEditResolution(e.target.value)}>
-                          <option value="original">Исходное</option>
+                          <option value="original">{t("Исходное")}</option>
                           <option value="720p">720p</option>
                           <option value="1080p">1080p</option>
                           <option value="1440p">1440p</option>
                           <option value="4k">4K (2160p)</option>
                         </Select>
                       </Field>
-                      <Field label="Результат">
+                      <Field label={t("Результат")}>
                         <Select value={editMode} onChange={(e) => setEditMode(e.target.value)}>
-                          <option value="video">Видео MP4</option>
-                          <option value="gif">GIF (палитра)</option>
-                          <option value="webp">Анимированный WebP</option>
+                          <option value="video">{t("Видео MP4")}</option>
+                          <option value="gif">{t("GIF (палитра)")}</option>
+                          <option value="webp">{t("Анимированный WebP")}</option>
                         </Select>
                       </Field>
                       <Field label="FPS (GIF/WebP)">
@@ -1565,15 +1639,13 @@ export default function App() {
                       </Field>
                     </div>
                     <div className="mt-3">
-                      <Toggle checked={editAudio} onChange={setEditAudio} label="Сохранить аудио" />
+                      <Toggle checked={editAudio} onChange={setEditAudio} label={t("Сохранить аудио")} />
                     </div>
                     <p className="mt-4 break-all font-mono text-[11px] text-zinc-500">{editOutputPath()}</p>
                     <Button className="mt-3 w-full" onClick={() => void startEdit()} disabled={!editInput || running}>
                       {running ? <Pause size={14} /> : <Play size={14} />} Запустить
                     </Button>
-                    <p className="mt-2 text-[11px] text-zinc-600">
-                      GIF строится через palettegen/paletteuse, WebP — через libwebp_anim. Stream copy применяется только если нет активных фильтров.
-                    </p>
+                    <p className="mt-2 text-[11px] text-zinc-600">{t("GIF строится через palettegen/paletteuse, WebP — через libwebp_anim. Stream copy применяется только если нет активных фильтров.")}</p>
                   </Card>
                 </div>
               </div>
@@ -1581,18 +1653,18 @@ export default function App() {
 
             {tab === 7 && (
               <div className="space-y-4">
-                <SectionTitle title="Журнал и CLI" subtitle="Поток вывода rtx_engine · реальная проверка ffprobe" />
+                <SectionTitle title={t("Журнал и CLI")} subtitle={t("Поток вывода rtx_engine · реальная проверка ffprobe")} />
                 <Card className="p-4">
                   <div className="flex flex-wrap items-center gap-2">
                     <div className="relative flex-1 min-w-[200px]">
                       <Search size={14} className="absolute left-3 top-2.5 text-zinc-600" />
-                      <Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Поиск по журналу" className="pl-9" />
+                      <Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder={t("Поиск по журналу")} className="pl-9" />
                     </div>
                     {(["ALL", "INFO", "WARN", "ERROR"] as const).map((f) => (
                       <Button key={f} size="sm" variant={logFilter === f ? "primary" : "ghost"} onClick={() => setLogFilter(f)}>{f}</Button>
                     ))}
-                    <Button size="sm" variant="outline" onClick={() => { const text = filteredLogs.map((l) => `[${l.time}] ${l.level} ${l.text}`).join("\n"); const blob = new Blob([text], { type: "text/plain" }); const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = "rtx-media-master.log"; a.click(); }}><Download size={13} /> Экспорт</Button>
-                    <Button size="sm" variant="outline" onClick={() => navigator.clipboard.writeText(cliCommand)}><Copy size={13} /> Скопировать CLI</Button>
+                    <Button size="sm" variant="outline" onClick={() => { const text = filteredLogs.map((l) => `[${l.time}] ${l.level} ${l.text}`).join("\n"); const blob = new Blob([text], { type: "text/plain" }); const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = "rtx-media-master.log"; a.click(); }}><Download size={13} />{t("Экспорт")}</Button>
+                    <Button size="sm" variant="outline" onClick={() => navigator.clipboard.writeText(cliCommand)}><Copy size={13} />{t("Скопировать CLI")}</Button>
                   </div>
                   <div className="mt-3 max-h-[420px] overflow-auto rounded-xl bg-black/40 p-3 font-mono text-[11px] leading-relaxed">
                     {filteredLogs.map((l, i) => (
@@ -1600,16 +1672,16 @@ export default function App() {
                         <span className="text-zinc-700">{l.time}</span><span className="w-10 shrink-0">{l.level}</span><span className="break-all">{l.text}</span>
                       </div>
                     ))}
-                    {!filteredLogs.length && <div className="text-zinc-700">журнал пуст</div>}
+                    {!filteredLogs.length && <div className="text-zinc-700">{t("журнал пуст")}</div>}
                   </div>
                 </Card>
                 <Card className="p-4">
-                  <SectionTitle title="CLI-команда" subtitle="Формируется из реальных параметров очереди · системные пути (ffmpeg, ffprobe, rife, модели) подставляются автоматически" />
+                  <SectionTitle title={t("CLI-команда")} subtitle={t("Формируется из реальных параметров очереди · системные пути (ffmpeg, ffprobe, rife, модели) подставляются автоматически")} />
                   <pre className="overflow-auto rounded-xl bg-black/40 p-3 font-mono text-[11px] text-emerald-300">{cliCommand}</pre>
                 </Card>
                 <Card className="p-4">
-                  <SectionTitle title="Верификация ffprobe" subtitle="Проверка выбранного файла" right={<Button size="sm" variant="outline" onClick={addFiles}>Выбрать файл</Button>} />
-                  {queue.length ? <pre className="max-h-64 overflow-auto rounded-xl bg-black/40 p-3 font-mono text-[10px] text-zinc-500">{JSON.stringify(queue[0].probe, null, 2)}</pre> : <div className="text-xs text-zinc-600">файл не выбран</div>}
+                  <SectionTitle title={t("Верификация ffprobe")} subtitle={t("Проверка выбранного файла")} right={<Button size="sm" variant="outline" onClick={addFiles}>{t("Выбрать файл")}</Button>} />
+                  {queue.length ? <pre className="max-h-64 overflow-auto rounded-xl bg-black/40 p-3 font-mono text-[10px] text-zinc-500">{JSON.stringify(queue[0].probe, null, 2)}</pre> : <div className="text-xs text-zinc-600">{t("файл не выбран")}</div>}
                 </Card>
               </div>
             )}
@@ -1617,37 +1689,37 @@ export default function App() {
             {tab === 4 && (
               <div className="space-y-5">
                 <SectionTitle
-                  title="AI-апскейл и интерполяция"
-                  subtitle="Real-ESRGAN / RIFE через ncnn-vulkan · реальные модели, реальный прогресс"
-                  right={<Button size="sm" variant="outline" onClick={reloadAi}>Обновить</Button>}
+                  title={t("AI-апскейл и интерполяция")}
+                  subtitle={t("Real-ESRGAN / RIFE через ncnn-vulkan · реальные модели, реальный прогресс")}
+                  right={<Button size="sm" variant="outline" onClick={reloadAi}>{t("Обновить")}</Button>}
                 />
                 <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
                   <Card className="p-4">
-                    <SectionTitle title="Источник" subtitle="Файл с диска или первый файл очереди" />
+                    <SectionTitle title={t("Источник")} subtitle={t("Файл с диска или первый файл очереди")} />
                     <div className="flex flex-wrap gap-2">
-                      <Button size="sm" onClick={pickAiInput}><Plus size={13} /> Выбрать видео</Button>
-                      <Button size="sm" variant="outline" onClick={() => { const item = queueRef.current[0]; if (item) { setAiInput(item.path); setError(null); } }}>Из очереди</Button>
+                      <Button size="sm" onClick={pickAiInput}><Plus size={13} />{t("Выбрать видео")}</Button>
+                      <Button size="sm" variant="outline" onClick={() => { const item = queueRef.current[0]; if (item) { setAiInput(item.path); setError(null); } }}>{t("Из очереди")}</Button>
                     </div>
-                    <div className="mt-3 break-all rounded-xl bg-black/40 p-3 font-mono text-[11px] text-zinc-400">{aiInput || "файл не выбран"}</div>
+                    <div className="mt-3 break-all rounded-xl bg-black/40 p-3 font-mono text-[11px] text-zinc-400">{aiInput || t("файл не выбран")}</div>
                     <div className="mt-3 space-y-1.5">
                       {toolStatus.length ? toolStatus.map((c, i) => (
                         <div key={i} className="flex items-center justify-between gap-2 text-xs">
                           <span className="truncate text-zinc-400">{c.name}</span>
-                          <Badge tone={c.available ? "emerald" : "red"}>{c.available ? c.detail || "OK" : c.detail || "не найден"}</Badge>
+                          <Badge tone={c.available ? "emerald" : "red"}>{c.available ? c.detail || "OK" : c.detail || t("не найден")}</Badge>
                         </div>
-                      )) : <div className="text-xs text-zinc-600">Проверка инструментов…</div>}
+                      )) : <div className="text-xs text-zinc-600">{t("Проверка инструментов…")}</div>}
                     </div>
                   </Card>
 
                   <Card className="p-4">
-                    <SectionTitle title="Обработка" subtitle="Кадры извлекаются FFmpeg и собираются обратно с аудио, субтитрами и главами" />
+                    <SectionTitle title={t("Обработка")} subtitle={t("Кадры извлекаются FFmpeg и собираются обратно с аудио, субтитрами и главами")} />
                     <div className="grid grid-cols-2 gap-3">
                       <div className="col-span-2 flex gap-2">
                         <Button size="sm" variant={aiMode === "esrgan" ? "primary" : "outline"} onClick={() => { setAiMode("esrgan"); setAiModel(models.find((m) => m.kind === "Real-ESRGAN")?.name || ""); }}>Real-ESRGAN</Button>
                         <Button size="sm" variant={aiMode === "rife" ? "primary" : "outline"} onClick={() => { setAiMode("rife"); setAiModel(models.find((m) => m.kind === "RIFE")?.name || ""); }}>RIFE</Button>
                       </div>
                       <div className="col-span-2">
-                        <Field label="Модель">
+                        <Field label={t("Модель")}>
                           <Select value={aiModel} onChange={(e) => setAiModel(e.target.value)} className="w-full">
                             {models.filter((m) => m.kind === (aiMode === "esrgan" ? "Real-ESRGAN" : "RIFE")).map((m) => (
                               <option key={`${m.kind}/${m.name}`} value={m.name}>{m.name} · {m.size_mb.toFixed(1)} МБ</option>
@@ -1657,38 +1729,38 @@ export default function App() {
                       </div>
                       {aiMode === "esrgan" ? (
                         <>
-                          <Field label="Масштаб">
+                          <Field label={t("Масштаб")}>
                             <Select value={String(aiScale)} onChange={(e) => setAiScale(Number(e.target.value))}>
                               <option value="2">2x</option><option value="3">3x</option><option value="4">4x</option>
                             </Select>
                           </Field>
-                          <Field label="Tile (0 = авто)">
+                          <Field label={t("Tile (0 = авто)")}>
                             <Input type="number" min={0} value={aiTile} onChange={(e) => setAiTile(Number(e.target.value))} />
                           </Field>
                         </>
                       ) : (
-                        <Field label="Фактор">
+                        <Field label={t("Фактор")}>
                           <Select value={String(aiFactor)} onChange={(e) => setAiFactor(Number(e.target.value))}>
                             <option value="2">2x</option><option value="3">3x</option><option value="4">4x</option>
                           </Select>
                         </Field>
                       )}
-                      <Field label="Кадры">
+                      <Field label={t("Кадры")}>
                         <Select value={aiFormat} onChange={(e) => setAiFormat(e.target.value)}>
                           <option value="png">PNG</option><option value="jpg">JPG</option><option value="webp">WebP</option>
                         </Select>
                       </Field>
                     </div>
-                    <div className="mt-3 break-all rounded-xl bg-black/40 p-3 font-mono text-[10px] text-emerald-300">{aiOutputPath() || "выходной путь появится после выбора файла"}</div>
+                    <div className="mt-3 break-all rounded-xl bg-black/40 p-3 font-mono text-[10px] text-emerald-300">{aiOutputPath() || t("выходной путь появится после выбора файла")}</div>
                     <div className="mt-3 flex gap-2">
-                      <Button onClick={startAi} disabled={running || !aiInput || !aiModel}><Wand2 size={14} /> Запустить</Button>
-                      <Button variant="outline" onClick={cancelRender} disabled={!running}><Square size={13} /> Стоп</Button>
+                      <Button onClick={startAi} disabled={running || !aiInput || !aiModel}><Wand2 size={14} />{t("Запустить")}</Button>
+                      <Button variant="outline" onClick={cancelRender} disabled={!running}><Square size={13} />{t("Стоп")}</Button>
                     </div>
                   </Card>
                 </div>
 
                 <Card className="p-4">
-                  <SectionTitle title="Обнаруженные модели" subtitle={`Реальное сканирование models/ · ${models.length} моделей`} />
+                  <SectionTitle title={t("Обнаруженные модели")} subtitle={`${t("Реальное сканирование models/ · ")}${models.length} ${t("моделей")}`} />
                   <div className="grid grid-cols-1 gap-2 md:grid-cols-2 xl:grid-cols-3">
                     {models.map((m) => (
                       <div key={`${m.kind}/${m.name}`} className="rounded-xl border border-white/[0.06] bg-white/[0.02] p-3 text-xs">
@@ -1699,8 +1771,56 @@ export default function App() {
                         <div className="mt-1 break-all text-zinc-500">{m.size_mb.toFixed(1)} МБ · {m.path}</div>
                       </div>
                     ))}
-                    {!models.length && <div className="text-xs text-zinc-600">модели не найдены</div>}
+                    {!models.length && <div className="text-xs text-zinc-600">{t("модели не найдены")}</div>}
                   </div>
+                </Card>
+              </div>
+            )}
+
+            {tab === 8 && (
+              <div className="mx-auto max-w-4xl space-y-5">
+                <SectionTitle title={t("О программе")} subtitle={t("Версия, стек, автор и лицензии")} />
+                <Card className="p-7">
+                  <div className="flex flex-col items-center gap-3 text-center">
+                    <img src={appLogo} alt="RTX Media Master" className="h-24 w-24 rounded-2xl object-cover shadow-[0_12px_50px_rgba(0,0,0,0.6)]" />
+                    <div className="text-xl font-semibold tracking-tight text-white">RTX Media Master — Novator Edition</div>
+                    <div className="font-mono text-xs text-emerald-400">v{appVersion}</div>
+                    <p className="max-w-2xl text-sm leading-relaxed text-zinc-400">
+                      {t("Локальная студия видео: интерполяция RIFE, сжатие, реставрация, субтитры и таймлайн. Все данные берутся из реальных процессов и файлов.")}
+                    </p>
+                  </div>
+                </Card>
+
+                <Card className="p-5">
+                  <SectionTitle title={t("Стек технологий")} subtitle={t("На чём собрано приложение")} />
+                  <div className="flex flex-wrap gap-2">
+                    {["Tauri 2", "Rust", "React", "TypeScript", "FFmpeg", "RIFE ncnn-vulkan", "Real-ESRGAN", "Whisper.cpp"].map((s) => (
+                      <Badge key={s} tone="emerald">{s}</Badge>
+                    ))}
+                  </div>
+                  <div className="mt-4 border-t border-white/[0.06] pt-4 text-xs text-zinc-400">
+                    {t("Автор")}: <span className="font-mono text-zinc-200">xzktotobro1-ui</span>
+                  </div>
+                  <div className="mt-3 flex flex-wrap gap-3 text-xs">
+                    <button type="button" className="text-cyan-400 hover:underline" onClick={() => void openUrl("https://github.com/xzktotobro1-ui/media-compilator-master")}>GitHub</button>
+                    <button type="button" className="text-cyan-400 hover:underline" onClick={() => void openUrl("https://github.com/xzktotobro1-ui/media-compilator-master/releases")}>{t("Релизы")}</button>
+                    <button type="button" className="text-cyan-400 hover:underline" onClick={() => void openUrl("https://github.com/xzktotobro1-ui/media-compilator-master/issues")}>Issues</button>
+                    <button type="button" className="text-cyan-400 hover:underline" onClick={() => void openUrl("https://github.com/xzktotobro1-ui/media-compilator-master/blob/main/CHANGELOG.md")}>CHANGELOG</button>
+                  </div>
+                </Card>
+
+                <Card className="p-5">
+                  <SectionTitle
+                    title="MIT License"
+                    subtitle="LICENSE"
+                    right={<Button size="sm" variant="ghost" onClick={() => void navigator.clipboard.writeText(licenseText)}><Copy size={13} />{t("Копировать")}</Button>}
+                  />
+                  <pre className="max-h-72 overflow-auto whitespace-pre-wrap rounded-xl bg-black/40 p-3 font-mono text-[10px] leading-relaxed text-zinc-400">{licenseText || t("Загрузка…")}</pre>
+                </Card>
+
+                <Card className="p-5">
+                  <SectionTitle title={t("Лицензии сторонних компонентов")} subtitle="NOTICE.md" />
+                  <pre className="max-h-72 overflow-auto whitespace-pre-wrap rounded-xl bg-black/40 p-3 font-mono text-[10px] leading-relaxed text-zinc-400">{noticeText || t("Загрузка…")}</pre>
                 </Card>
               </div>
             )}
@@ -1713,30 +1833,30 @@ export default function App() {
           <motion.div layout className="rounded-2xl border border-white/[0.08] bg-zinc-900/85 p-3 shadow-[0_24px_80px_rgba(0,0,0,0.6)] backdrop-blur-2xl">
             <div className="flex flex-wrap items-center gap-2">
               <Select value={settings.codec} onChange={(e) => set("codec", e.target.value)} className="w-auto min-w-[130px] pl-3 pr-8 whitespace-nowrap"><option value="auto">AV1/HEVC Auto</option><option value="av1">AV1</option><option value="hevc">HEVC</option><option value="h264">H.264</option><option value="vvc">VVC</option></Select>
-              <Select value={settings.fps} onChange={(e) => set("fps", e.target.value)} className="w-auto min-w-[130px] pl-3 pr-8 whitespace-nowrap"><option value="original">Исходный</option><option value="60">60</option><option value="120">120</option><option value="2x">2x</option><option value="3x">3x</option></Select>
+              <Select value={settings.fps} onChange={(e) => set("fps", e.target.value)} className="w-auto min-w-[130px] pl-3 pr-8 whitespace-nowrap"><option value="original">{t("Исходный")}</option><option value="60">60</option><option value="120">120</option><option value="2x">2x</option><option value="3x">3x</option></Select>
               <Select value={settings.profile} onChange={(e) => set("profile", e.target.value)} className="w-auto min-w-[130px] pl-3 pr-8 whitespace-nowrap"><option value="compact">Compact</option><option value="balanced">Balanced</option><option value="quality">Quality</option></Select>
-              <Select value={settings.targetSizeMb === null ? "crf" : String(settings.targetSizeMb)} onChange={(e) => set("targetSizeMb", e.target.value === "crf" ? null : Number(e.target.value))} className="w-auto min-w-[140px] pl-3 pr-8 whitespace-nowrap"><option value="crf">CRF / CQ</option><option value="8">8 МБ</option><option value="10">10 МБ</option><option value="25">25 МБ</option><option value="50">50 МБ</option><option value="100">100 МБ</option></Select>
+              <Select value={settings.targetSizeMb === null ? "crf" : String(settings.targetSizeMb)} onChange={(e) => set("targetSizeMb", e.target.value === "crf" ? null : Number(e.target.value))} className="w-auto min-w-[140px] pl-3 pr-8 whitespace-nowrap"><option value="crf">CRF / CQ</option><option value="8">{t("8 МБ")}</option><option value="10">{t("10 МБ")}</option><option value="25">{t("25 МБ")}</option><option value="50">{t("50 МБ")}</option><option value="100">{t("100 МБ")}</option></Select>
               <div className="rounded-xl border border-white/[0.06] bg-white/[0.03] px-3 py-1.5"><Toggle checked={settings.enhance} onChange={(v) => set("enhance", v)} label="Enhance" /></div>
               <Button variant="ghost" size="sm" onClick={() => setProOpen(!proOpen)} className="ml-auto"><SlidersHorizontal size={14} /> Pro Studio <ChevronDown size={13} className={cn("transition-transform", proOpen && "rotate-180")} /></Button>
-              <Button variant="primary" size="lg" disabled={!queue.length || running} onClick={() => startRender()}><Play size={16} /> Запустить</Button>
-              <Button variant="secondary" size="icon" disabled={!running} onClick={cancelRender} title="Отмена"><Square size={14} /></Button>
+              <Button variant="primary" size="lg" disabled={!queue.length || running} onClick={() => startRender()}><Play size={16} />{t("Запустить")}</Button>
+              <Button variant="secondary" size="icon" disabled={!running} onClick={cancelRender} title={t("Отмена")}><Square size={14} /></Button>
             </div>
             <AnimatePresence>
               {proOpen && (
                 <motion.div initial={{ height: 0, opacity: 0 }} animate={{ height: "auto", opacity: 1 }} exit={{ height: 0, opacity: 0 }} className="overflow-hidden">
                   <div className="mt-3 grid grid-cols-8 gap-3 border-t border-white/[0.06] pt-3">
                     <Field label="CRF / CQ"><Input type="number" value={settings.crf} onChange={(e) => set("crf", Number(e.target.value))} /></Field>
-                    <Field label="Размер, МБ"><Input type="number" min={1} value={settings.targetSizeMb ?? ""} placeholder="вручную" onChange={(e) => set("targetSizeMb", e.target.value ? Number(e.target.value) : null)} /></Field>
-                    <Field label="Аудио"><Select value={settings.audio} onChange={(e) => set("audio", e.target.value)} className="w-full"><option value="copy">Копировать</option><option value="aac">AAC 192k</option><option value="opus">Opus 128k</option></Select></Field>
-                    <Field label="Масштаб"><Select value={settings.scale} onChange={(e) => set("scale", e.target.value)} className="w-full"><option value="original">Оригинал</option><option value="3840x2160">4K</option><option value="2560x1440">2K</option><option value="1920x1080">1080p</option><option value="1280x720">720p</option></Select></Field>
-                    <Field label="После завершения"><Select value={settings.afterComplete} onChange={(e) => set("afterComplete", e.target.value)} className="w-full"><option value="none">Ничего</option><option value="folder">Открыть папку</option><option value="sound">Звуковой сигнал</option><option value="sleep">Сон</option><option value="shutdown">Выключение</option></Select></Field>
+                    <Field label={t("Размер, МБ")}><Input type="number" min={1} value={settings.targetSizeMb ?? ""} placeholder={t("вручную")} onChange={(e) => set("targetSizeMb", e.target.value ? Number(e.target.value) : null)} /></Field>
+                    <Field label={t("Аудио")}><Select value={settings.audio} onChange={(e) => set("audio", e.target.value)} className="w-full"><option value="copy">{t("Копировать")}</option><option value="aac">AAC 192k</option><option value="opus">Opus 128k</option></Select></Field>
+                    <Field label={t("Масштаб")}><Select value={settings.scale} onChange={(e) => set("scale", e.target.value)} className="w-full"><option value="original">{t("Оригинал")}</option><option value="3840x2160">4K</option><option value="2560x1440">2K</option><option value="1920x1080">1080p</option><option value="1280x720">720p</option></Select></Field>
+                    <Field label={t("После завершения")}><Select value={settings.afterComplete} onChange={(e) => set("afterComplete", e.target.value)} className="w-full"><option value="none">{t("Ничего")}</option><option value="folder">{t("Открыть папку")}</option><option value="sound">{t("Звуковой сигнал")}</option><option value="sleep">{t("Сон")}</option><option value="shutdown">{t("Выключение")}</option></Select></Field>
                     <div className="col-span-2 flex flex-col gap-2">
                       <div className="rounded-xl border border-white/[0.06] bg-white/[0.03] px-3 py-1.5"><Toggle checked={settings.hdrToSdr} onChange={(v) => set("hdrToSdr", v)} label="HDR → SDR" /></div>
-                      <div className="text-[10px] text-zinc-500">{colorInfo ? `${colorInfo.space} · ${colorInfo.transfer} · ${colorInfo.pixFmt}` : "цвет ffprobe недоступен"}</div>
+                      <div className="text-[10px] text-zinc-500">{colorInfo ? `${colorInfo.space} · ${colorInfo.transfer} · ${colorInfo.pixFmt}` : t("цвет ffprobe недоступен")}</div>
                     </div>
                     <div className="col-span-2 flex items-end gap-2">
-                      <Input placeholder="Имя пресета" value={presetName} onChange={(e) => setPresetName(e.target.value)} />
-                      <Button variant="outline" size="md" onClick={savePreset} disabled={!presetName.trim()} className="shrink-0"><Plus size={14} /> Сохранить</Button>
+                      <Input placeholder={t("Имя пресета")} value={presetName} onChange={(e) => setPresetName(e.target.value)} />
+                      <Button variant="outline" size="md" onClick={savePreset} disabled={!presetName.trim()} className="shrink-0"><Plus size={14} />{t("Сохранить")}</Button>
                     </div>
                     {targetBitrate && (
                       <div className="col-span-8 rounded-xl border border-emerald-400/20 bg-emerald-500/[0.06] px-3 py-2 text-[11px] text-emerald-200">

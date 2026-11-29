@@ -1,7 +1,7 @@
 [package]
 name = "rtx-media-master"
-version = "4.1.1"
-description = "RTX Media Master v4.1 — Novator Edition: NVIDIA-accelerated video transcoding studio"
+version = "4.2.0"
+description = "RTX Media Master v4.1 вЂ” Novator Edition: NVIDIA-accelerated video transcoding studio"
 authors = ["xzkto"]
 edition = "2024"
 
@@ -38,3 +38,4 @@ lto = true
 opt-level = 3
 panic = "abort"
 strip = true
+

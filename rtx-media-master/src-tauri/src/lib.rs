@@ -1287,6 +1287,7 @@ pub struct ModelInfo {
     pub kind: String,
     pub path: String,
     pub size_mb: f64,
+    pub size_bytes: u64,
 }
 
 fn models_dir() -> PathBuf {
@@ -1328,13 +1329,13 @@ fn whisper_path() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("whisper-cli.exe"))
 }
 
-fn pair_size_mb(path: &Path) -> f64 {
+fn pair_size_bytes(path: &Path) -> u64 {
     let mut bytes = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
     let bin = path.with_extension("bin");
     if let Ok(m) = std::fs::metadata(bin) {
         bytes += m.len();
     }
-    bytes as f64 / (1024.0 * 1024.0)
+    bytes
 }
 
 fn scan_models() -> Vec<ModelInfo> {
@@ -1366,6 +1367,7 @@ fn scan_models() -> Vec<ModelInfo> {
                 kind: "RIFE".to_string(),
                 path: path.to_string_lossy().to_string(),
                 size_mb: bytes as f64 / (1024.0 * 1024.0),
+                size_bytes: bytes,
             });
         } else if path.extension().and_then(|e| e.to_str()) == Some("bin")
             && path
@@ -1375,12 +1377,13 @@ fn scan_models() -> Vec<ModelInfo> {
                 .unwrap_or(false)
         {
             let name = path.file_stem().unwrap_or_default().to_string_lossy().to_string();
-            let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0) as f64 / (1024.0 * 1024.0);
+            let bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
             out.push(ModelInfo {
                 name,
                 kind: "Whisper".to_string(),
                 path: path.to_string_lossy().to_string(),
-                size_mb: size,
+                size_mb: bytes as f64 / (1024.0 * 1024.0),
+                size_bytes: bytes,
             });
         } else if path.extension().and_then(|e| e.to_str()) == Some("param") {
             let stem = path.file_stem().unwrap_or_default().to_string_lossy().to_string();
@@ -1399,14 +1402,14 @@ fn scan_models() -> Vec<ModelInfo> {
                 continue;
             }
             seen_esrgan.push(name.clone());
-            let mut bytes = 0.0;
+            let mut bytes = 0u64;
             if let Ok(inner) = std::fs::read_dir(&dir) {
                 for f in inner.flatten() {
                     let p = f.path();
                     if p.file_stem().and_then(|s| s.to_str()) == Some(&stem)
                         || p.file_stem().and_then(|s| s.to_str()) == Some(&name)
                     {
-                        bytes += pair_size_mb(&p);
+                        bytes += pair_size_bytes(&p);
                     }
                 }
             }
@@ -1414,7 +1417,8 @@ fn scan_models() -> Vec<ModelInfo> {
                 name,
                 kind: "Real-ESRGAN".to_string(),
                 path: path.to_string_lossy().to_string(),
-                size_mb: bytes,
+                size_mb: bytes as f64 / (1024.0 * 1024.0),
+                size_bytes: bytes,
             });
         }
     }
@@ -2156,6 +2160,100 @@ fn system_action(action: String) -> Result<(), String> {
     }
 }
 
+#[derive(Serialize, Clone)]
+pub struct DiagnosticEntry {
+    pub name: String,
+    pub available: bool,
+    pub detail: String,
+}
+
+#[derive(Serialize, Clone)]
+pub struct ExtendedDiagnostics {
+    pub components: Vec<DiagnosticEntry>,
+    pub filters: Vec<DiagnosticEntry>,
+    pub models: Vec<ModelInfo>,
+}
+
+fn cli_probe_line(path: &Path) -> String {
+    if !path.exists() {
+        return "не найден".to_string();
+    }
+    match hidden_command(path).arg("-h").output() {
+        Ok(out) => {
+            let mut all = String::from_utf8_lossy(&out.stdout).to_string();
+            all.push_str(&String::from_utf8_lossy(&out.stderr));
+            let line = all
+                .lines()
+                .map(str::trim)
+                .find(|l| !l.is_empty())
+                .unwrap_or("запускается, справка не выведена");
+            let short: String = line.chars().take(120).collect();
+            format!("{short} · версия CLI не встроена")
+        }
+        Err(e) => format!("ошибка запуска: {e}"),
+    }
+}
+
+#[tauri::command]
+async fn extended_diagnostics() -> Result<ExtendedDiagnostics, String> {
+    tokio::task::spawn_blocking(|| {
+        let realesrgan = realesrgan_path();
+        let whisper = whisper_path();
+        let components = vec![
+            DiagnosticEntry {
+                name: "Real-ESRGAN CLI".to_string(),
+                available: realesrgan.exists(),
+                detail: cli_probe_line(&realesrgan),
+            },
+            DiagnosticEntry {
+                name: "Whisper CLI".to_string(),
+                available: whisper.exists(),
+                detail: cli_probe_line(&whisper),
+            },
+            DiagnosticEntry {
+                name: "FFmpeg".to_string(),
+                available: tool_path("ffmpeg").exists(),
+                detail: "бинарный CLI, версия через -version".to_string(),
+            },
+            DiagnosticEntry {
+                name: "FFprobe".to_string(),
+                available: tool_path("ffprobe").exists(),
+                detail: "бинарный CLI, версия через -version".to_string(),
+            },
+        ];
+        let filters = ["libvmaf", "libplacebo", "tonemap", "zscale"]
+            .iter()
+            .map(|name| DiagnosticEntry {
+                name: name.to_string(),
+                available: ffmpeg_filter_available(name),
+                detail: "проверено через ffmpeg -filters".to_string(),
+            })
+            .collect();
+        Ok(ExtendedDiagnostics {
+            components,
+            filters,
+            models: scan_models(),
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn app_version() -> String {
+    env!("CARGO_PKG_VERSION").to_string()
+}
+
+#[tauri::command]
+fn license_text() -> String {
+    include_str!("../../../LICENSE").to_string()
+}
+
+#[tauri::command]
+fn notice_text() -> String {
+    include_str!("../../../NOTICE.md").to_string()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -2190,7 +2288,11 @@ pub fn run() {
             subtitle_video,
             detect_crop,
             process_edit,
-            system_action
+            system_action,
+            extended_diagnostics,
+            app_version,
+            license_text,
+            notice_text
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

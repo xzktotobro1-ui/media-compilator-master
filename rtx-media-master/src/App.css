@@ -54,3 +54,10 @@ textarea {
 .tabular {
   font-variant-numeric: tabular-nums;
 }
+
+.hide-scrollbar {
+  scrollbar-width: none;
+}
+.hide-scrollbar::-webkit-scrollbar {
+  display: none;
+}
