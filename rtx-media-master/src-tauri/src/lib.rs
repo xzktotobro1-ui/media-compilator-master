@@ -1962,6 +1962,200 @@ async fn subtitle_video(app: AppHandle, args: SubtitleArgs) -> Result<(), String
     result
 }
 
+#[derive(Serialize, Deserialize, Clone)]
+pub struct CropInfo {
+    pub width: u32,
+    pub height: u32,
+    pub x: u32,
+    pub y: u32,
+    pub samples: u32,
+}
+
+/// Реальный cropdetect в нескольких точках таймлайна: без догадок и «примерочных» чисел.
+#[tauri::command]
+async fn detect_crop(path: String) -> Result<CropInfo, String> {
+    task::spawn_blocking(move || {
+        let (duration, _, width, height) = probe_video_info(&path)?;
+        let fractions: Vec<f64> = if duration > 0.0 {
+            vec![0.10, 0.35, 0.60, 0.85]
+        } else {
+            vec![0.0]
+        };
+        let mut counts: HashMap<String, u32> = HashMap::new();
+        for fraction in &fractions {
+            let mut cmd = hidden_command(tool_path("ffmpeg"));
+            cmd.args([
+                "-hide_banner", "-loglevel", "info",
+                "-ss", &format!("{:.3}", duration * fraction),
+                "-i", &path,
+                "-vf", "cropdetect=limit=24:round=2:reset=0",
+                "-frames:v", "40", "-f", "null", "-",
+            ]);
+            let output = cmd.output().map_err(|e| format!("не удалось запустить ffmpeg: {e}"))?;
+            let text = String::from_utf8_lossy(&output.stderr);
+            for line in text.lines() {
+                if let Some(pos) = line.find("crop=") {
+                    let token = line[pos + 5..].split_whitespace().next().unwrap_or("");
+                    if token.split(':').count() == 4 {
+                        *counts.entry(token.to_string()).or_insert(0) += 1;
+                    }
+                }
+            }
+        }
+        if let Some((best, _)) = counts.into_iter().max_by_key(|(_, count)| *count) {
+            let parts: Vec<u32> = best.split(':').filter_map(|p| p.parse().ok()).collect();
+            if parts.len() == 4 {
+                return Ok(CropInfo {
+                    width: parts[0], height: parts[1], x: parts[2], y: parts[3],
+                    samples: fractions.len() as u32,
+                });
+            }
+        }
+        Ok(CropInfo { width, height, x: 0, y: 0, samples: fractions.len() as u32 })
+    })
+    .await
+    .unwrap_or_else(|e| Err(e.to_string()))
+}
+
+#[derive(Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct EditArgs {
+    pub input: String,
+    pub output: String,
+    pub trim_in: f64,
+    pub trim_out: f64,
+    pub stream_copy: bool,
+    pub crop: Option<CropInfo>,
+    pub rotate: String,
+    pub resolution: String,
+    pub mode: String,
+    pub fps: u32,
+    pub audio: bool,
+}
+
+fn edit_filter_chain(args: &EditArgs) -> (Vec<String>, bool) {
+    let mut filters: Vec<String> = Vec::new();
+    if let Some(crop) = &args.crop {
+        if crop.width > 0 && crop.height > 0 {
+            filters.push(format!("crop={}:{}:{}:{}", crop.width, crop.height, crop.x, crop.y));
+        }
+    }
+    match args.rotate.as_str() {
+        "90cw" => filters.push("transpose=1".into()),
+        "90ccw" => filters.push("transpose=2".into()),
+        "180" => filters.push("hflip,vflip".into()),
+        "fliph" => filters.push("hflip".into()),
+        "flipv" => filters.push("vflip".into()),
+        _ => {}
+    }
+    let scale = match args.resolution.as_str() {
+        "720p" => Some("scale=-2:720"),
+        "1080p" => Some("scale=-2:1080"),
+        "1440p" => Some("scale=-2:1440"),
+        "4k" => Some("scale=-2:2160"),
+        _ => None,
+    };
+    if let Some(value) = scale {
+        filters.push(value.into());
+    }
+    let has_filters = !filters.is_empty();
+    (filters, has_filters)
+}
+
+#[tauri::command]
+async fn process_edit(app: AppHandle, args: EditArgs) -> Result<(), String> {
+    if BUSY.swap(true, Ordering::SeqCst) {
+        return Err("уже выполняется другая задача".into());
+    }
+    let app_for_thread = app.clone();
+    let result = task::spawn_blocking(move || {
+        let (source_duration, _, _, _) = probe_video_info(&args.input)?;
+        let clip_duration = if args.trim_out > args.trim_in {
+            args.trim_out - args.trim_in
+        } else {
+            (source_duration - args.trim_in).max(0.0)
+        };
+        let (mut filters, has_filters) = edit_filter_chain(&args);
+        let fps = args.fps.max(1);
+        let gif = args.mode == "gif";
+        let webp = args.mode == "webp";
+        if gif || webp {
+            filters.push(format!("fps={fps}"));
+        }
+        let filter_text = filters.join(",");
+        let stream_copy = args.stream_copy && !has_filters && !gif && !webp;
+
+        let mut cmd = hidden_command(tool_path("ffmpeg"));
+        cmd.arg("-hide_banner").arg("-y");
+        if args.trim_in > 0.0 {
+            cmd.args(["-ss", &format!("{:.3}", args.trim_in)]);
+        }
+        cmd.arg("-i").arg(&args.input);
+        if clip_duration > 0.0 {
+            cmd.args(["-t", &format!("{:.3}", clip_duration)]);
+        }
+
+        if gif {
+            let base = if filter_text.is_empty() { format!("fps={fps}") } else { filter_text.clone() };
+            let complex = format!(
+                "[0:v]{base},split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=5[v]"
+            );
+            cmd.args(["-filter_complex", &complex, "-map", "[v]", "-loop", "0", "-an", &args.output]);
+        } else {
+            if !filter_text.is_empty() {
+                cmd.args(["-vf", &filter_text]);
+            }
+            if stream_copy {
+                cmd.args(["-c", "copy", "-avoid_negative_ts", "make_zero", &args.output]);
+            } else if gif || webp {
+                cmd.args(["-c:v", "libwebp_anim", "-loop", "0", "-quality", "90", "-an", &args.output]);
+            } else {
+                cmd.args(["-c:v", "libx264", "-crf", "18", "-preset", "medium", "-pix_fmt", "yuv420p"]);
+                let has_audio = has_audio_stream(&args.input).unwrap_or(false);
+                if args.audio && has_audio {
+                    cmd.args(["-c:a", "copy"]);
+                } else {
+                    cmd.arg("-an");
+                }
+                cmd.args(["-map_metadata", "-1", &args.output]);
+            }
+        }
+
+        let _ = app_for_thread.emit("engine-log", format!("Монтаж: {}", if stream_copy { "stream copy" } else { &filter_text }));
+        let code = run_ffmpeg_pass(&app_for_thread, &mut cmd, clip_duration)?;
+        let _ = app_for_thread.emit("engine-done", code);
+        Ok(())
+    })
+    .await
+    .unwrap_or_else(|e| Err(e.to_string()));
+    BUSY.store(false, Ordering::SeqCst);
+    ACTIVE_PID.lock().unwrap().take();
+    result
+}
+
+/// Действия после очереди — только реальные системные команды Windows.
+#[tauri::command]
+fn system_action(action: String) -> Result<(), String> {
+    match action.as_str() {
+        "none" => Ok(()),
+        "sleep" => {
+            let status = hidden_command("rundll32.exe")
+                .args(["powrprof.dll,SetSuspendState", "0,1,0"])
+                .status()
+                .map_err(|e| format!("не удалось запустить rundll32: {e}"))?;
+            if status.success() { Ok(()) } else { Err(format!("rundll32 завершился с кодом {:?}", status.code())) }
+        }
+        "shutdown" => {
+            let status = hidden_command("shutdown.exe")
+                .args(["/s", "/t", "0"])
+                .status()
+                .map_err(|e| format!("не удалось запустить shutdown: {e}"))?;
+            if status.success() { Ok(()) } else { Err(format!("shutdown завершился с кодом {:?}", status.code())) }
+        }
+        other => Err(format!("неизвестное действие после очереди: {other}")),
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -1993,7 +2187,10 @@ pub fn run() {
             upscale_status,
             upscale_video,
             rife_interpolate,
-            subtitle_video
+            subtitle_video,
+            detect_crop,
+            process_edit,
+            system_action
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

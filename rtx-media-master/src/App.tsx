@@ -17,6 +17,7 @@ import {
   CircleX,
   Clapperboard,
   Copy,
+  Crop,
   Cpu,
   Download,
   Film,
@@ -31,6 +32,7 @@ import {
   Plus,
   RotateCcw,
   ScanLine,
+  Scissors,
   ScrollText,
   Search,
   ShieldCheck,
@@ -82,6 +84,20 @@ type SubtitleArgs = {
   title: string;
   fontSize: number;
   fontColor: string;
+};
+type CropInfo = { width: number; height: number; x: number; y: number; samples: number };
+type EditArgs = {
+  input: string;
+  output: string;
+  trimIn: number;
+  trimOut: number;
+  streamCopy: boolean;
+  crop: CropInfo | null;
+  rotate: string;
+  resolution: string;
+  mode: string;
+  fps: number;
+  audio: boolean;
 };
 
 type QueueItem = {
@@ -177,6 +193,7 @@ const TABS: { label: string; icon: LucideIcon }[] = [
   { label: "Пресеты", icon: FolderClock },
   { label: "AI Апскейл", icon: Wand2 },
   { label: "Субтитры", icon: Captions },
+  { label: "Таймлайн", icon: Scissors },
   { label: "Журнал", icon: ScrollText },
 ];
 
@@ -296,6 +313,16 @@ export default function App() {
   const [subTitle, setSubTitle] = useState("");
   const [subFontSize, setSubFontSize] = useState(24);
   const [subFontColor, setSubFontColor] = useState("&H00FFFFFF");
+  const [editInput, setEditInput] = useState<string | null>(null);
+  const [editTrimIn, setEditTrimIn] = useState(0);
+  const [editTrimOut, setEditTrimOut] = useState(0);
+  const [editStreamCopy, setEditStreamCopy] = useState(true);
+  const [editCrop, setEditCrop] = useState<CropInfo | null>(null);
+  const [editRotate, setEditRotate] = useState("none");
+  const [editResolution, setEditResolution] = useState("original");
+  const [editMode, setEditMode] = useState("video");
+  const [editFps, setEditFps] = useState(15);
+  const [editAudio, setEditAudio] = useState(true);
   const videoARef = useRef<HTMLVideoElement>(null);
   const videoBRef = useRef<HTMLVideoElement>(null);
   const encodeStartRef = useRef<number>(0);
@@ -490,6 +517,8 @@ export default function App() {
           if (next) {
             setStage("Следующий файл");
             window.setTimeout(() => startItemRef.current(next), 250);
+          } else if (after === "sleep" || after === "shutdown") {
+            invoke("system_action", { action: after }).catch(() => {});
           }
           try {
             sendNotification({
@@ -847,6 +876,86 @@ export default function App() {
         fontColor: subFontColor,
       };
       await invoke("subtitle_video", { args });
+    } catch (e) {
+      runningRef.current = false;
+      setRunning(false);
+      setStage("Ошибка");
+      setError(String(e));
+    }
+  };
+
+  const pickEditInput = async () => {
+    const file = await open({ multiple: false, filters: [{ name: "Video", extensions: ["mp4", "mkv", "mov", "webm", "avi", "m4v"] }] });
+    if (!file) return;
+    setEditInput(file);
+    setEditTrimOut(0);
+    setEditCrop(null);
+  };
+
+  const useQueueForEdit = () => {
+    const first = queueRef.current[0] ?? queue[0];
+    if (!first) return;
+    setEditInput(first.path);
+    setEditTrimOut(first.duration);
+  };
+
+  const detectEditCrop = async () => {
+    if (!editInput) return;
+    try {
+      const info = await invoke<CropInfo>("detect_crop", { path: editInput });
+      setEditCrop(info);
+      setError(null);
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  const editOutputPath = () => {
+    if (!editInput) return "";
+    const name = editInput.split(/[\\/]/).pop() ?? "video";
+    const dot = name.lastIndexOf(".");
+    const stem = dot > 0 ? name.slice(0, dot) : name;
+    const ext = editMode === "gif" ? "gif" : editMode === "webp" ? "webp" : "mp4";
+    const inDir = editInput.slice(0, Math.max(0, editInput.lastIndexOf("\\")));
+    const outDir = settingsRef.current.outputDir || inDir;
+    return `${outDir}\\${stem}_edit.${ext}`;
+  };
+
+  const startEdit = async () => {
+    if (runningRef.current) return;
+    const output = editOutputPath();
+    if (!editInput || !output) {
+      setError("Сначала выберите видео");
+      return;
+    }
+    setError(null);
+    setLogs([]);
+    setProgress(0);
+    setSpeed("N/A");
+    setEta("N/A");
+    setStage(editMode === "gif" ? "GIF" : editMode === "webp" ? "WebP" : "Таймлайн");
+    cancelRequestedRef.current = false;
+    encodeStartRef.current = Date.now();
+    const matched = queueRef.current.find((i) => i.path === editInput);
+    videoDurationRef.current = Math.max(0, editTrimOut > editTrimIn ? editTrimOut - editTrimIn : (matched?.duration ?? 0) - editTrimIn);
+    activeItemRef.current = matched ?? null;
+    runningRef.current = true;
+    setRunning(true);
+    try {
+      const args: EditArgs = {
+        input: editInput,
+        output,
+        trimIn: editTrimIn,
+        trimOut: editTrimOut,
+        streamCopy: editStreamCopy,
+        crop: editCrop,
+        rotate: editRotate,
+        resolution: editResolution,
+        mode: editMode,
+        fps: editFps,
+        audio: editAudio,
+      };
+      await invoke("process_edit", { args });
     } catch (e) {
       runningRef.current = false;
       setRunning(false);
@@ -1390,6 +1499,88 @@ export default function App() {
 
             {tab === 6 && (
               <div className="space-y-4">
+                <SectionTitle
+                  title="Таймлайн: резка и монтаж"
+                  subtitle="Только реальные данные ffprobe и FFmpeg — stream copy отключается при любом фильтре"
+                  right={<Button variant="secondary" size="sm" onClick={() => void cancelRender()} disabled={!running}><Square size={13} /> Стоп</Button>}
+                />
+                <div className="grid gap-4 xl:grid-cols-2">
+                  <Card className="p-4">
+                    <div className="mb-3 text-sm font-medium text-zinc-200">Источник</div>
+                    <div className="flex flex-wrap gap-2">
+                      <Button variant="secondary" size="sm" onClick={() => void pickEditInput()}><Film size={13} /> Выбрать видео</Button>
+                      <Button variant="ghost" size="sm" onClick={useQueueForEdit}>Из очереди</Button>
+                    </div>
+                    <p className="mt-3 break-all font-mono text-[11px] text-zinc-500">{editInput ?? "Файл не выбран"}</p>
+                    <div className="mt-4 grid grid-cols-2 gap-3">
+                      <Field label="In, сек">
+                        <Input type="number" min={0} step={0.1} value={editTrimIn} onChange={(v) => setEditTrimIn(Number(v))} />
+                      </Field>
+                      <Field label="Out, сек">
+                        <Input type="number" min={0} step={0.1} value={editTrimOut} onChange={(v) => setEditTrimOut(Number(v))} />
+                      </Field>
+                    </div>
+                    <div className="mt-3">
+                      <Toggle checked={editStreamCopy} onChange={setEditStreamCopy} label="Stream copy (без перекодирования)" />
+                    </div>
+                    <div className="mt-4 flex items-center gap-2">
+                      <Button variant="outline" size="sm" onClick={() => void detectEditCrop()} disabled={!editInput || running}><Crop size={13} /> Auto-Crop</Button>
+                      <span className="text-[11px] text-zinc-500">
+                        {editCrop ? `${editCrop.width}×${editCrop.height}+${editCrop.x}+${editCrop.y} · ${editCrop.samples} проб` : "не обнаружено"}
+                      </span>
+                    </div>
+                  </Card>
+
+                  <Card className="p-4">
+                    <div className="mb-3 text-sm font-medium text-zinc-200">Обработка</div>
+                    <div className="grid grid-cols-2 gap-3">
+                      <Field label="Поворот / отражение">
+                        <Select value={editRotate} onChange={(e) => setEditRotate(e.target.value)}>
+                          <option value="none">Без изменений</option>
+                          <option value="90cw">90° по часовой</option>
+                          <option value="90ccw">90° против часовой</option>
+                          <option value="180">180°</option>
+                          <option value="fliph">Отразить по горизонтали</option>
+                          <option value="flipv">Отразить по вертикали</option>
+                        </Select>
+                      </Field>
+                      <Field label="Разрешение">
+                        <Select value={editResolution} onChange={(e) => setEditResolution(e.target.value)}>
+                          <option value="original">Исходное</option>
+                          <option value="720p">720p</option>
+                          <option value="1080p">1080p</option>
+                          <option value="1440p">1440p</option>
+                          <option value="4k">4K (2160p)</option>
+                        </Select>
+                      </Field>
+                      <Field label="Результат">
+                        <Select value={editMode} onChange={(e) => setEditMode(e.target.value)}>
+                          <option value="video">Видео MP4</option>
+                          <option value="gif">GIF (палитра)</option>
+                          <option value="webp">Анимированный WebP</option>
+                        </Select>
+                      </Field>
+                      <Field label="FPS (GIF/WebP)">
+                        <Input type="number" min={1} max={60} value={editFps} onChange={(v) => setEditFps(Number(v))} />
+                      </Field>
+                    </div>
+                    <div className="mt-3">
+                      <Toggle checked={editAudio} onChange={setEditAudio} label="Сохранить аудио" />
+                    </div>
+                    <p className="mt-4 break-all font-mono text-[11px] text-zinc-500">{editOutputPath()}</p>
+                    <Button className="mt-3 w-full" onClick={() => void startEdit()} disabled={!editInput || running}>
+                      {running ? <Pause size={14} /> : <Play size={14} />} Запустить
+                    </Button>
+                    <p className="mt-2 text-[11px] text-zinc-600">
+                      GIF строится через palettegen/paletteuse, WebP — через libwebp_anim. Stream copy применяется только если нет активных фильтров.
+                    </p>
+                  </Card>
+                </div>
+              </div>
+            )}
+
+            {tab === 7 && (
+              <div className="space-y-4">
                 <SectionTitle title="Журнал и CLI" subtitle="Поток вывода rtx_engine · реальная проверка ffprobe" />
                 <Card className="p-4">
                   <div className="flex flex-wrap items-center gap-2">
@@ -1538,7 +1729,7 @@ export default function App() {
                     <Field label="Размер, МБ"><Input type="number" min={1} value={settings.targetSizeMb ?? ""} placeholder="вручную" onChange={(e) => set("targetSizeMb", e.target.value ? Number(e.target.value) : null)} /></Field>
                     <Field label="Аудио"><Select value={settings.audio} onChange={(e) => set("audio", e.target.value)} className="w-full"><option value="copy">Копировать</option><option value="aac">AAC 192k</option><option value="opus">Opus 128k</option></Select></Field>
                     <Field label="Масштаб"><Select value={settings.scale} onChange={(e) => set("scale", e.target.value)} className="w-full"><option value="original">Оригинал</option><option value="3840x2160">4K</option><option value="2560x1440">2K</option><option value="1920x1080">1080p</option><option value="1280x720">720p</option></Select></Field>
-                    <Field label="После завершения"><Select value={settings.afterComplete} onChange={(e) => set("afterComplete", e.target.value)} className="w-full"><option value="none">Ничего</option><option value="folder">Открыть папку</option><option value="sound">Звуковой сигнал</option></Select></Field>
+                    <Field label="После завершения"><Select value={settings.afterComplete} onChange={(e) => set("afterComplete", e.target.value)} className="w-full"><option value="none">Ничего</option><option value="folder">Открыть папку</option><option value="sound">Звуковой сигнал</option><option value="sleep">Сон</option><option value="shutdown">Выключение</option></Select></Field>
                     <div className="col-span-2 flex flex-col gap-2">
                       <div className="rounded-xl border border-white/[0.06] bg-white/[0.03] px-3 py-1.5"><Toggle checked={settings.hdrToSdr} onChange={(v) => set("hdrToSdr", v)} label="HDR → SDR" /></div>
                       <div className="text-[10px] text-zinc-500">{colorInfo ? `${colorInfo.space} · ${colorInfo.transfer} · ${colorInfo.pixFmt}` : "цвет ffprobe недоступен"}</div>
