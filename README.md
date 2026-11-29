@@ -1,97 +1,110 @@
-# RTX Media Master v4.1 — Novator Edition
+<div align="center">
+  <img src="docs/branding/app-icon.png" alt="RTX Media Master" width="180" />
+  <h1>RTX Media Master</h1>
+  <h3>v4.1 — Novator Edition</h3>
+  <p>
+    Локальная студия для интерполяции видео до 60/120 FPS, сжатия и реставрации.<br />
+    Работает полностью офлайн: RIFE (ncnn-vulkan) + FFmpeg, без аккаунта и серверов.
+  </p>
+  <p>
+    <a href="https://github.com/xzktotobro1-ui/media-compilator-master/releases/latest">Download</a> ·
+    <a href="#install">Install</a> ·
+    <a href="#how-it-works">How it works</a> ·
+    <a href="#screenshots">Screenshots</a> ·
+    <a href="CHANGELOG.md">Changelog</a> ·
+    <a href="CONTRIBUTING.md">Contributing</a>
+  </p>
+  <p>
+    <img src="https://img.shields.io/github/v/release/xzktotobro1-ui/media-compilator-master?style=flat-square&color=00A8E8" alt="Release" />
+    <img src="https://img.shields.io/github/downloads/xzktotobro1-ui/media-compilator-master/total?style=flat-square&color=2ea043" alt="Downloads" />
+    <img src="https://img.shields.io/badge/license-MIT-2ea043?style=flat-square" alt="License" />
+    <img src="https://img.shields.io/badge/platform-Windows%2010%2F11-0078d4?style=flat-square" alt="Platform" />
+    <img src="https://img.shields.io/badge/stack-Tauri%202%20%C2%B7%20React%20%C2%B7%20Rust-10B981?style=flat-square" alt="Stack" />
+    <img src="https://img.shields.io/github/last-commit/xzktotobro1-ui/media-compilator-master?style=flat-square&color=6f42c1" alt="Last commit" />
+  </p>
+</div>
 
-![Release](https://img.shields.io/github/v/release/xzktotobro1-ui/media-compilator-master?style=for-the-badge&color=00A8E8)
-![Downloads](https://img.shields.io/github/downloads/xzktotobro1-ui/media-compilator-master/total?style=for-the-badge&color=2ea043)
-![License](https://img.shields.io/badge/license-MIT-green?style=for-the-badge)
-![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-blue?style=for-the-badge)
-![Stack](https://img.shields.io/badge/stack-Tauri%202%20%C2%B7%20React%20%C2%B7%20Rust-10B981?style=for-the-badge)
+![Очередь и сжатие](docs/screenshots/01-queue.png)
 
-Автономная Windows-утилита для интерполяции видео до 60/120 FPS, сжатия и реставрации на базе **RIFE (ncnn-vulkan)** и **FFmpeg**. Начиная с v4.1 графический интерфейс полностью переписан на **Tauri v2 + React + TypeScript + Tailwind CSS + Shadcn UI + Framer Motion + Lucide React**. Headless-движок `rtx_engine` работает как Tauri Sidecar.
+## Что умеет
+
+- Поднимать частоту кадров через **RIFE 2x/3x** (60/120 FPS) на Vulkan-видеокарте.
+- Сжимать в H.264, HEVC, AV1 и VVC с аппаратными кодеками NVIDIA или программным фолбэком.
+- Реставрировать видео цепочкой `bwdif → hqdn3d → CAS`.
+- Реально измерять качество: SSIM/PSNR через `ffmpeg`, а не «на глаз».
+- Показывать только настоящие данные: `ffprobe`, `nvidia-smi`, `ffmpeg -encoders`, `sysinfo`.
+
+<table>
+  <tr>
+    <td align="center"><b>Хорошо подходит</b></td>
+    <td align="center"><b>Не подходит</b></td>
+  </tr>
+  <tr>
+    <td>Долгие рендеры, архивация, подготовка видео для Telegram/Discord, пакетная обработка папки</td>
+    <td>Онлайн-стриминг, редактирование таймлайна, работа без локального GPU</td>
+  </tr>
+</table>
+
+## Screenshots
+
+![Студия сравнения: original / result](docs/screenshots/02-compare.png)
+
+![Диагностика: GPU, энкодеры, компоненты, паспорт системы](docs/screenshots/03-diagnostics.png)
+
+![Пресеты и Watch Folder](docs/screenshots/04-presets.png)
+
+![Журнал движка и CLI](docs/screenshots/05-journal.png)
 
 ## Принцип: только реальные данные
 
-- Метаданные видео — реальный `ffprobe -v quiet -print_format json -show_format -show_streams`; при ошибке выводится причина.
-- Телеметрия GPU — реальный опрос `nvidia-smi`; если датчик недоступен, показывается честное `N/A`.
-- Поддержка кодеков определяется реальным выводом `ffmpeg -encoders` и доступностью видеокарты.
-- Прогресс, скорость и ETA парсятся только из stdout/stderr запущенного sidecar-процесса.
-- В коде нет `Math.random()`, захардкоженных «RTX 4090 / 45°C / 60 FPS» или симуляции прогресса.
-- Все внешние процессы (`nvidia-smi`, `ffmpeg`, `ffprobe`, `rtx_engine`, `taskkill`, `vulkaninfo`) запускаются с флагом Windows `CREATE_NO_WINDOW`: чёрные консольные окна не появляются.
-- Паспорт системы берётся нативным крейтом `sysinfo` и прямым `nvidia-smi`; `powershell.exe` при старте и опросе железа не используется. Все проверки выполняются в фоне через `tokio::spawn_blocking`, поэтому окно открывается мгновенно.
+- Метаданные видео — реальный `ffprobe -v quiet -print_format json -show_format -show_streams`; при ошибке показывается причина.
+- Телеметрия GPU — реальный опрос `nvidia-smi`; если датчика нет, честно выводится `N/A`.
+- Матрица кодеков строится реальными null-тестами `ffmpeg`, а не списком «на всякий случай».
+- Прогресс, скорость и ETA парсятся только из вывода запущенного `rtx_engine`.
+- Никаких `Math.random()`, захардкоженных «RTX 4090 / 45°C» и симуляции прогресса.
+- Все внешние процессы запускаются с `CREATE_NO_WINDOW`: чёрные консольные окна не появляются.
+- Паспорт системы берётся нативным крейтом `sysinfo` и прямым `nvidia-smi`; `powershell.exe` на старте не используется.
 
-## Возможности
+## How it works
 
-- **Пять вкладок**: «Очередь и Сжатие», «Студия сравнения До / После», «Диагностика и Железо», «Пресеты и Автоматизация», «Журнал и CLI».
-- **Очередь**: Drag & Drop видеофайлов, реальные метаданные `ffprobe` (длительность/разрешение/FPS/кодек/битрейт/размер), бейдж VFR, обрезка `--ss`/`--to`, тест 5 секунд, последовательная обработка очереди.
-- **Пресеты в один клик**: Telegram/Discord (H.264 Compact + AAC), мастер-архив AV1/HEVC, RIFE 60/120 FPS, реставрация `bwdif + hqdn3d + CAS`.
-- **Плавающий док-бар**: кодек, целевой FPS, профиль, Enhance; выдвижная панель Pro Studio с CRF, аудио и масштабом.
-- **Студия сравнения**: синхронное воспроизведение original/result, шторка-разделитель, зум 100–400%, покадровая перемотка, скорость 0.25x/0.5x/1x, метрики SSIM/PSNR через `ffmpeg`. Воспроизведение в WebView2 надёжно для MP4/H.264; MKV/HEVC зависит от системных кодеков.
-- **Диагностика**: Bento Grid 2×2 — живые спарклайны GPU, матрица кодеков, статус компонентов, паспорт системы.
-- **Watch Folder**: реальный файловый вотчер `notify` автоматически добавляет новые видеофайлы в очередь.
-- **Журнал**: поток `engine-log`, фильтры ALL/INFO/WARN/ERROR, поиск, экспорт `.txt`, копирование CLI-команды, верификация `ffprobe` после рендера.
-- **Системное**: кастомный заголовок без рамки, прогресс на иконке в панели задач, уведомления и звук завершения.
+1. Добавьте видео — приложение читает метаданные через `ffprobe` и показывает длительность, разрешение, FPS, кодек, битрейт и размер.
+2. Выберите пресет или настройте кодек/профиль/CRF в док-баре.
+3. Нажмите **Старт** — GUI запускает sidecar `engine/rtx_engine.exe` с путями к `ffmpeg`, `ffprobe`, RIFE и моделям.
+4. Прогресс идёт из stdout движка; по завершении файл убирается из очереди и запускается следующий.
 
-## Установка
+## Install
 
-1. Скачайте `setup.exe` из [последнего релиза](https://github.com/xzktotobro1-ui/media-compilator-master/releases/latest).
-2. Запустите установщик: он предложит папку установки и создаст ярлыки.
-3. Рядом с `rtx-media-master.exe` разворачивается аккуратная структура: `bin/` (`ffmpeg.exe`, `ffprobe.exe`, `rife-ncnn-vulkan.exe`, `vcomp140.dll`), `engine/` (`rtx_engine.exe` + `_internal/`) и `models/` (включая `models/rife-v4.6`) из релиза v3.5. Rust находит их относительно каталога исполняемого файла.
-4. Для RIFE нужен GPU с поддержкой Vulkan и модель `rife-v4.6`. NVENC/AMF необязательны — есть программный фолбэк.
-
-## Headless-бэкенд
-
-GUI запускает sidecar-процессы по путям относительно каталога исполняемого файла:
-
-- `engine/rtx_engine.exe` — основной CLI-движок (вместе с `engine/_internal/`);
-- `bin/ffmpeg.exe`, `bin/ffprobe.exe` — медиаинструменты;
-- `bin/rife-ncnn-vulkan.exe` — нейросетевая интерполяция (при наличии).
-
-Пример прямого вызова:
-
-```powershell
-rtx_engine.exe --input input.mp4 --output output.mp4 --fps 120 --codec auto --preset balanced --enhance --no-progress
-```
-
-Отмена рендера завершает всё дерево процессов через `taskkill /PID /T /F`.
+1. Скачайте установщик из [последнего релиза](https://github.com/xzktotobro1-ui/media-compilator-master/releases/latest).
+2. Запустите `setup.exe` — он предложит папку установки (нужны права администратора).
+3. Рядом с `rtx-media-master.exe` будет аккуратная структура: `bin/`, `engine/`, `models/`.
+4. Для RIFE нужен GPU с Vulkan и модель `rife-v4.6`; NVENC необязателен — есть программный фолбэк.
 
 ## Сборка из исходников
 
-Нужны **Node.js 20+**, **Rust/Cargo**, **PyInstaller**, **NSIS** (устанавливается самим Tauri при первом `tauri build`).
+Нужны **Node.js 20+**, **Rust/Cargo**, **PyInstaller**, **NSIS** (устанавливается Tauri при первой сборке).
 
 ```powershell
-# 1. Движок (PyInstaller)
-pyinstaller src/rtx_engine.spec --noconfirm --clean --distpath dist_engine
-
-# 2. Sidecar-бинарники: положите в src-tauri/binaries/ с суффиксом целевой платформы
-#    rtx_engine-x86_64-pc-windows-msvc.exe + _internal/  -> engine/
-#    ffmpeg/ffprobe/rife-ncnn-vulkan-*.exe + vcomp140.dll -> bin/
-#    models/rife-v4.6 и остальные модели                  -> models/
-#    Карта назначения задаётся в bundle.resources (tauri.conf.json)
-
-# 3. ESLint-free frontend + Tauri
 cd rtx-media-master
 npm install
 npm run build
 npm run tauri build
 ```
 
-Готовый установщик:
+Готовый установщик появится в `src-tauri/target/release/bundle/nsis/`.
 
-```text
-rtx-media-master/src-tauri/target/release/bundle/nsis/RTX Media Master v4.1 — Novator Edition_4.1.0_x64-setup.exe
-```
+## Честные ограничения
 
-Полная автоматизация — `powershell -ExecutionPolicy Bypass -File build.ps1`.
+- движок принудительно получает `--no-color-metadata` из-за бага `zscale` в исходнике v3.5; конвертация цветовых метаданных отключена;
+- AV1 на RTX 3050 работает через `libsvtav1` (аппаратный `av1_nvenc` не проходит null-тест), VVC — программный `libvvenc`;
+- WebView2 надёжно играет MP4/H.264; MKV/HEVC зависит от системных кодеков;
+- в репозитории остались устаревшие WPF-исходники `src/Gui` и старый `build.ps1` под WiX MSI;
+- `src/rtx_media_master_v35.py` повреждён (весь код в одной строке), поэтому пересобрать движок с исправлением `zscale` из него нельзя.
 
-> Тяжёлые бинарники, модели, `node_modules/` и `src-tauri/target/` намеренно исключены из Git через `.gitignore`. Их нужно подготовить локально перед сборкой.
+## Документация
 
-## Ограничения
-
-- RIFE требует Vulkan-совместимого GPU и полного набора моделей `flownet.param` + `.bin`.
-- Программные AV1/FFV1-энкодеры заметно медленнее NVENC/AMF.
-- 4K/120fps-рендер на слабом GPU может занять длительное время.
-
-## Сообщество
-
-[Сообщить об ошибке](.github/ISSUE_TEMPLATE/bug_report.md) · [Предложить функцию](.github/ISSUE_TEMPLATE/feature_request.md) · [Правила участия](CONTRIBUTING.md) · [История изменений](CHANGELOG.md) · [Кодекс поведения](CODE_OF_CONDUCT.md) · [NOTICE](NOTICE.md)
-
-Автор: **x_kitaikuyo_x**. Лицензия — [MIT](LICENSE).
+- [История изменений](CHANGELOG.md)
+- [Сборка](docs/BUILD.md)
+- [План развития](docs/ROADMAP.md)
+- [Как участвовать](CONTRIBUTING.md)
+- [Политика безопасности](SECURITY.md)
+- [Лицензия](LICENSE)

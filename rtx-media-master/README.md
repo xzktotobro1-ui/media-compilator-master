@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="../docs/branding/app-icon.png" alt="RTX Media Master" width="120" />
+</p>
+
 # RTX Media Master v4.1 — Novator Edition
 
 Десктопная студия перекодирования видео на Tauri v2 + React + TypeScript. Тяжёлую работу выполняет headless-движок `rtx_engine` (Python/PyInstaller) вместе с `ffmpeg`, `ffprobe` и `rife-ncnn-vulkan`.
