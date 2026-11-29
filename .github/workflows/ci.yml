@@ -33,6 +33,29 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - name: Create placeholder Tauri bundle resources
+        # sidecar binaries are gitignored, so a fresh checkout has none of the
+        # files listed in bundle.resources. Tauri's build script requires every
+        # path to exist; cargo check/test never execute these binaries.
+        shell: pwsh
+        run: |
+          $root = 'rtx-media-master/src-tauri'
+          $config = Get-Content -LiteralPath "$root/tauri.conf.json" -Raw -Encoding UTF8 | ConvertFrom-Json
+          foreach ($entry in $config.bundle.resources.PSObject.Properties) {
+            $source = $entry.Name -replace '/', '\'
+            $target = Join-Path $root $source
+            if ($source.EndsWith('\')) {
+              [void](New-Item -ItemType Directory -Path $target -Force)
+            } else {
+              $parent = Split-Path -Parent $target
+              if (-not (Test-Path -LiteralPath $parent)) {
+                [void](New-Item -ItemType Directory -Path $parent -Force)
+              }
+              if (-not (Test-Path -LiteralPath $target)) {
+                [void](New-Item -ItemType File -Path $target)
+              }
+            }
+          }
       - name: Check Rust crate
         run: cargo check --manifest-path rtx-media-master/src-tauri/Cargo.toml
       - name: Test Rust crate

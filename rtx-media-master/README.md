@@ -2,7 +2,7 @@
   <img src="../docs/branding/app-icon.png" alt="RTX Media Master" width="120" />
 </p>
 
-# RTX Media Master v4.2.1 — Novator Edition
+# RTX Media Master v4.2.2 — Novator Edition
 
 Десктопная студия видео на **Tauri 2 + React 19 + TypeScript + Rust**. Оркестрация процессов, мониторинг и вызовы инструментов реализованы нативно в `src-tauri`, без устаревшего Python-слоя.
 
@@ -39,7 +39,7 @@ npm.cmd run build
 npm.cmd run tauri build
 ```
 
-Инсталлятор: `src-tauri/target/release/bundle/nsis/RTX Media Master v4.2.1 — Novator Edition_4.2.1_x64-setup.exe` (лёгкий — без весов моделей).
+Инсталлятор: `src-tauri/target/release/bundle/nsis/RTX Media Master v4.2.2 — Novator Edition_4.2.2_x64-setup.exe` (лёгкий — без весов моделей).
 
 ## Размещение файлов после установки
 

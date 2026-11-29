@@ -1,6 +1,6 @@
 ---
 name: Bug report / Отчёт об ошибке
-about: Сообщить о проблеме в RTX Media Master v4.2.1
+about: Сообщить о проблеме в RTX Media Master v4.2.2
 title: "[Bug] "
 labels: bug
 assignees: ''
@@ -9,7 +9,7 @@ assignees: ''
 ## Версия
 
 - Версия приложения: 4.2.0 (указана в шапке окна и в разделе «О программе»)
-- Установка: NSIS `RTX Media Master v4.2.1 — Novator Edition_4.2.1_x64-setup.exe`
+- Установка: NSIS `RTX Media Master v4.2.2 — Novator Edition_4.2.2_x64-setup.exe`
 - ОС: Windows 10/11 x64
 - GPU / драйвер: (указать модель и версию драйвера)
 
@@ -34,7 +34,7 @@ assignees: ''
 Приложите вывод из вкладки **Журнал** (кнопка «Экспорт»). Также полезно:
 
 - скриншот вкладки **Диагностика** (GPU, энкодеры, компоненты, модели);
-- путь установки (по умолчанию `C:\Program Files\RTX Media Master v4.2.1 — Novator Edition\`);
+- путь установки (по умолчанию `C:\Program Files\RTX Media Master v4.2.2 — Novator Edition\`);
 - содержимое папок `bin/`, `engine/`, `models/` рядом с `rtx-media-master.exe`, если компонент помечен как «не найден».
 
 Не присылайте личные данные и коммерческие видео без необходимости.

@@ -253,7 +253,7 @@ const en: Record<string, string> = {
   "данные из ffprobe": "data from ffprobe",
   "Выход:": "Output:",
   "по системным кодектам": "via system codecs",
-  // v4.2.1 — online model manager and exact-size proxy
+  // v4.2.2 — online model manager and exact-size proxy
   "Менеджер моделей": "Model manager",
   "Онлайн-каталог моделей": "Online model catalog",
   "Доступные модели": "Available models",
@@ -262,7 +262,6 @@ const en: Record<string, string> = {
   "Скачать": "Download",
   "Скачивание…": "Downloading…",
   "Установить": "Install",
-  "Нет официального URL": "No official URL",
   "Нет моделей для этого инструмента": "No models for this tool",
   "Проверка каталога…": "Loading catalog…",
   "Точные размеры и SHA-256 из реальных файлов": "Exact sizes and SHA-256 from real files",

@@ -10,6 +10,22 @@ All notable changes are documented here. Versions follow [Semantic Versioning](h
 
 ## English
 
+### 4.2.2 — Novator Edition (reference release)
+
+**Added**
+
+- **Complete model manager.** Real-ESRGAN `x4plus` and `animevideov3-x4` `.bin`/`.param` files are published as verified assets in the project's technical `models-assets` GitHub release. Every catalog entry now has a real HTTPS URL, so all 9 models (19 files) download in one click from Diagnostics → Model manager.
+- **Catalog validation.** Rust tests check all 19 file URLs, byte sizes and SHA-256 hashes; when local copies exist, their real bytes are hashed and compared too.
+
+**Fixed**
+
+- **GitHub Actions.** The Rust job now creates placeholders for gitignored `bundle.resources` before `cargo check`/`cargo test` — the previous failure was a missing sidecar `rtx_engine` in a clean checkout, not an OS problem. Frontend, Rust and i18n jobs run on `windows-latest` without weakening checks.
+- **FFmpeg 9 compatibility.** AI frame extraction uses `-fps_mode passthrough` instead of the removed `-vsync 0`, restoring Real-ESRGAN and RIFE pipelines.
+- **Presets.** "Save current" now uses an inline name field instead of doing nothing.
+- **Localization.** Remaining Russian strings in notifications, queue weights, target-size estimates, the Timeline button and backend-backed catalog fields are translated in EN mode.
+- **Honest CLI logging.** With Target Size active, the Journal shows the real FFmpeg command with computed bitrate/VBV values instead of a misleading `rtx_engine --crf` line. Empty Whisper SRT output for speechless audio is now reported explicitly.
+- **Documentation.** Removed all manual-download caveats from both READMEs and the app; all models are one click.
+
 ### 4.2.1 — Novator Edition (light installer)
 
 **Added**
@@ -61,6 +77,22 @@ All notable changes are documented here. Versions follow [Semantic Versioning](h
 <a id="русский"></a>
 
 ## Русский
+
+### 4.2.2 — Novator Edition (эталонный релиз)
+
+**Добавлено**
+
+- **Полный менеджер моделей.** Файлы `.bin`/`.param` моделей Real-ESRGAN `x4plus` и `animevideov3-x4` опубликованы как проверенные ассеты в техническом релизе `models-assets`. У всех записей каталога теперь есть реальные HTTPS-ссылки: все 9 моделей (19 файлов) скачиваются в один клик из «Диагностики» → «Менеджер моделей».
+- **Проверка каталога.** Rust-тесты проверяют все 19 URL, размеры и SHA-256; при наличии локальных копий хэшируются их реальные байты.
+
+**Исправлено**
+
+- **GitHub Actions.** В Rust-задаче перед `cargo check`/`cargo test` создаются заглушки для игнорируемых `bundle.resources` — падение было вызвано отсутствием `rtx_engine` в чистом checkout, а не ОС. Задачи frontend, Rust и i18n выполняются на `windows-latest` без ослабления проверок.
+- **Совместимость с FFmpeg 9.** Извлечение кадров использует `-fps_mode passthrough` вместо удалённого `-vsync 0`; конвейеры Real-ESRGAN и RIFE снова работают.
+- **Пресеты.** «Сохранить текущий» теперь использует встроенное поле имени вместо пустого действия.
+- **Локализация.** Оставшиеся русские строки в уведомлениях, весе/original, расчёте Target Size, кнопке Timeline и полях каталога переводятся в EN-режиме.
+- **Честный CLI-журнал.** При активном Target Size в журнале показывается реальная команда FFmpeg с рассчитанным битрейтом/VBV вместо вводящего в заблуждение `rtx_engine --crf`. Пустой SRT Whisper для роликов без речи явно сообщается в логе.
+- **Документация.** Удалены все упоминания о ручной загрузке моделей из обоих README и приложения.
 
 ### 4.2.1 — Novator Edition (лёгкий установщик)
 

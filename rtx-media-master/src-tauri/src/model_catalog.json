@@ -150,27 +150,27 @@
     "description": "Универсальная модель апскейла Real-ESRGAN x4 в ncnn-формате.",
     "size_bytes": 33424520,
     "sha256": "713ee713b0353afaa27976f0563a64a5043bd70b9bd8936c2e26e25ebcdbcddf",
-    "url": null,
+    "url": "https://github.com/xzktotobro1-ui/media-compilator-master/releases/download/models-assets/realesrgan-x4plus.bin",
     "asset_format": "bin+param",
     "target": "realesrgan-x4plus.bin",
     "files": [
       {
         "name": "realesrgan-x4plus.bin",
         "target": "realesrgan-x4plus.bin",
-        "url": null,
+        "url": "https://github.com/xzktotobro1-ui/media-compilator-master/releases/download/models-assets/realesrgan-x4plus.bin",
         "size_bytes": 33424520,
         "sha256": "713ee713b0353afaa27976f0563a64a5043bd70b9bd8936c2e26e25ebcdbcddf"
       },
       {
         "name": "realesrgan-x4plus.param",
         "target": "realesrgan-x4plus.param",
-        "url": null,
+        "url": "https://github.com/xzktotobro1-ui/media-compilator-master/releases/download/models-assets/realesrgan-x4plus.param",
         "size_bytes": 116029,
         "sha256": "35330ececcea33b6c397a72548e788d5d53becee4734c50b7fada36e89f10a86"
       }
     ],
     "extraction": "Без распаковки: оба файла должны лежать непосредственно в models/.",
-    "notes": "Прямой официальный URL для ncnn .bin/.param не найден. Размеры и хэши — из реальной локальной копии; скачивание отключено честно."
+    "notes": "Файлы опубликованы в техническом релизе models-assets этого репозитория. URL проверен HEAD-запросом: HTTP 200, Content-Length совпадает; SHA-256 вычислен по реальным байтам."
   },
   {
     "id": "realesr-animevideov3-x4",
@@ -179,27 +179,27 @@
     "description": "Аниме-модель Real-ESRGAN AnimeVideo v3 с масштабированием 4x в ncnn-формате.",
     "size_bytes": 1247368,
     "sha256": "548a36f9c3f4ab8da56cd3b13badf23968bee207b396dad14d04b830e5f2ab2d",
-    "url": null,
+    "url": "https://github.com/xzktotobro1-ui/media-compilator-master/releases/download/models-assets/realesr-animevideov3-x4.bin",
     "asset_format": "bin+param",
     "target": "realesr-animevideov3-x4.bin",
     "files": [
       {
         "name": "realesr-animevideov3-x4.bin",
         "target": "realesr-animevideov3-x4.bin",
-        "url": null,
+        "url": "https://github.com/xzktotobro1-ui/media-compilator-master/releases/download/models-assets/realesr-animevideov3-x4.bin",
         "size_bytes": 1247368,
         "sha256": "548a36f9c3f4ab8da56cd3b13badf23968bee207b396dad14d04b830e5f2ab2d"
       },
       {
         "name": "realesr-animevideov3-x4.param",
         "target": "realesr-animevideov3-x4.param",
-        "url": null,
+        "url": "https://github.com/xzktotobro1-ui/media-compilator-master/releases/download/models-assets/realesr-animevideov3-x4.param",
         "size_bytes": 3077,
         "sha256": "850a248e7c14c27e5bd8cf7265113a9441036a7db63963bb8aa5169d788a435e"
       }
     ],
     "extraction": "Без распаковки: оба файла должны лежать непосредственно в models/.",
-    "notes": "Прямой официальный URL для ncnn-файлов не найден. Размеры и хэши — из реальной локальной копии; скачивание отключено честно."
+    "notes": "Файлы опубликованы в техническом релизе models-assets этого репозитория. URL проверен HEAD-запросом: HTTP 200, Content-Length совпадает; SHA-256 вычислен по реальным байтам."
   },
   {
     "id": "ggml-tiny",

@@ -361,7 +361,7 @@ export default function App() {
   const [editFps, setEditFps] = useState(15);
   const [editAudio, setEditAudio] = useState(true);
   const [extended, setExtended] = useState<ExtendedDiagnostics | null>(null);
-  const [appVersion, setAppVersion] = useState("4.2.0");
+  const [appVersion, setAppVersion] = useState("4.2.2");
   const [licenseText, setLicenseText] = useState("");
   const [noticeText, setNoticeText] = useState("");
   const [targetResult, setTargetResult] = useState<TargetEncodeResult | null>(null);
@@ -1576,10 +1576,8 @@ export default function App() {
                             <span className="tabular shrink-0 font-mono text-[10px] text-zinc-400">{(entry.sizeBytes / 1048576).toFixed(1)} MB</span>
                             {installed ? (
                               <Button size="sm" variant="ghost" onClick={() => deleteCatalogModel(entry)}><Trash2 size={13} />{t("Удалить")}</Button>
-                            ) : entry.files.every((f) => f.url) ? (
-                              <Button size="sm" variant="primary" disabled={!!downloading} onClick={() => downloadCatalogModel(entry)}><Download size={13} />{active ? t("Скачивание…") : t("Скачать")}</Button>
                             ) : (
-                              <Badge tone="amber">{t("Нет официального URL")}</Badge>
+                              <Button size="sm" variant="primary" disabled={!!downloading} onClick={() => downloadCatalogModel(entry)}><Download size={13} />{active ? t("Скачивание…") : t("Скачать")}</Button>
                             )}
                           </div>
                           {active && downloadProgress && (

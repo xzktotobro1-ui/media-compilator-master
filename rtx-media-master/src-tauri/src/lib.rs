@@ -2673,18 +2673,51 @@ mod tests {
     }
 
     #[test]
-    fn model_catalog_contains_only_real_urls_or_explicit_null() {
+    fn model_catalog_urls_and_hashes_are_valid() {
         let entries = catalog_entries().unwrap();
         assert_eq!(entries.len(), 9);
+        let mut remote_files = 0usize;
+        let mut local_files_verified = 0usize;
         for entry in entries {
-            assert!(!entry.files.is_empty());
+            assert!(!entry.files.is_empty(), "пустой каталог моделей: {}", entry.id);
             for file in entry.files {
-                assert!(file.size_bytes > 0);
-                assert_eq!(file.sha256.len(), 64);
-                if file.url.is_none() {
-                    assert!(entry.notes.contains("URL"));
+                assert!(file.size_bytes > 0, "нулевой размер: {}", file.name);
+                assert_eq!(file.sha256.len(), 64, "некорректный SHA-256: {}", file.name);
+                assert!(
+                    file.sha256.chars().all(|c| c.is_ascii_hexdigit()),
+                    "SHA-256 содержит не-hex символы: {}",
+                    file.name
+                );
+                let url = file
+                    .url
+                    .as_ref()
+                    .unwrap_or_else(|| panic!("отсутствует реальный URL: {}", file.name));
+                assert!(url.starts_with("https://"), "не HTTPS URL: {url}");
+                remote_files += 1;
+
+                // В чистом checkout тяжёлые модели отсутствуют (они скачиваются
+                // через менеджер моделей). Если локальная копия есть — проверяем
+                // её размер и SHA-256 по тем же данным, что и при скачивании.
+                let local = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .join("binaries")
+                    .join(&file.target);
+                if local.is_file() {
+                    let bytes = std::fs::read(&local).unwrap();
+                    assert_eq!(
+                        bytes.len() as u64,
+                        file.size_bytes,
+                        "размер не совпадает: {}",
+                        file.name
+                    );
+                    let mut hasher = Sha256::new();
+                    hasher.update(&bytes);
+                    let actual = format!("{:x}", hasher.finalize());
+                    assert_eq!(actual, file.sha256, "SHA-256 не совпадает: {}", file.name);
+                    local_files_verified += 1;
                 }
             }
         }
+        assert_eq!(remote_files, 19, "ожидались реальные URL для всех 19 файлов");
+        let _ = local_files_verified;
     }
 }
