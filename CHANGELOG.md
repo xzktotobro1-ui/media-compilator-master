@@ -10,6 +10,22 @@ All notable changes are documented here. Versions follow [Semantic Versioning](h
 
 ## English
 
+### 4.2.1 — Novator Edition (light installer)
+
+**Added**
+
+- **Light installer.** AI model weights are no longer bundled into the NSIS package; only binaries, the engine runtime and documentation are installed.
+- **Online model manager.** A new card in Diagnostics lists RIFE v4.26/v4.25-lite/v4.6/anime, Real-ESRGAN x4plus/animevideov3 and Whisper GGML tiny/base/small with exact byte sizes, descriptions and verified official URLs. Downloads stream into `models/` with real progress, MB/s speed and SHA-256 verification before the file is committed; models without a verified official URL are reported honestly and cannot be downloaded. Installed models can be deleted in one click.
+- **Iterative Target Size.** For NVENC/AV1/VVC the real output size is measured after each pass. If it deviates from the target by more than 3%, the bitrate is recalculated and the file is re-encoded (up to three attempts). The final measured size, target and attempt count are displayed in Pro Studio.
+- **Compare proxy.** FFmpeg creates a real H.264/MP4 proxy with `CREATE_NO_WINDOW` for MKV/HEVC/VVC inputs so WebView2 can play them; proxies are removed when the application closes.
+- **CI and Rust tests.** GitHub Actions run `cargo check`, `cargo test`, `npm run build` and an i18n completeness check. Unit tests cover the target-bitrate formula, progress parsers, the model catalog and translation keys.
+- **Code splitting.** The About tab is loaded lazily with `React.lazy`/`Suspense`, producing a separate chunk.
+
+**Fixed**
+
+- A Cyrillic UI string in the compare studio had a typo that broke the English translation; it is now translated correctly.
+- The About panel is no longer part of the main JavaScript bundle.
+
 ### 4.2.0 — Novator Edition (international release)
 
 **Added**
@@ -45,6 +61,22 @@ All notable changes are documented here. Versions follow [Semantic Versioning](h
 <a id="русский"></a>
 
 ## Русский
+
+### 4.2.1 — Novator Edition (лёгкий установщик)
+
+**Добавлено**
+
+- **Лёгкий установщик.** Веса моделей больше не включаются в NSIS-пакет: ставятся только бинарники, окружение движка и документация.
+- **Онлайн-менеджер моделей.** Новая карточка в «Диагностике» со списком RIFE v4.26/v4.25-lite/v4.6/anime, Real-ESRGAN x4plus/animevideov3 и Whisper GGML tiny/base/small: точные размеры в байтах, описания и проверенные официальные ссылки. Загрузка идёт потоково в `models/` с реальным прогрессом, скоростью MB/s и проверкой SHA-256 до установки; для моделей без проверенной ссылки это честно сообщается. Удалённые модели можно удалить в один клик.
+- **Итеративный Target Size.** Для NVENC/AV1/VVC реальный размер результата измеряется после каждого прохода. При отклонении от цели более 3% битрейт пересчитывается и файл кодируется заново (до трёх попыток). Итоговый размер, цель и число попыток показываются в Pro Studio.
+- **Прокси для сравнения.** FFmpeg создаёт настоящий H.264/MP4-прокси с `CREATE_NO_WINDOW` для MKV/HEVC/VVC, чтобы WebView2 мог воспроизвести их; прокси удаляются при закрытии приложения.
+- **CI и Rust-тесты.** GitHub Actions запускают `cargo check`, `cargo test`, `npm run build` и проверку i18n. Юнит-тесты покрывают формулу битрейта, парсеры прогресса, каталог моделей и ключи переводов.
+- **Разделение кода.** Вкладка «О программе» загружается лениво через `React.lazy`/`Suspense` отдельным чанком.
+
+**Исправлено**
+
+- Опечатка в русской строке студии сравнения ломала английский перевод — теперь строка переводится корректно.
+- Панель About больше не входит в основной JavaScript-бандл.
 
 ### 4.2.0 — Novator Edition (международный релиз)
 

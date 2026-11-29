@@ -6,15 +6,17 @@ use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::net::TcpListener;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use sysinfo::System;
 use tauri::{AppHandle, Emitter};
 use tokio::task;
+use futures_util::StreamExt;
+use sha2::{Digest, Sha256};
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
@@ -1169,20 +1171,31 @@ fn pick_encoder(codec: &str) -> String {
     .to_string()
 }
 
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct TargetEncodeResult {
+    pub final_size_bytes: u64,
+    pub target_size_bytes: u64,
+    pub attempts: u32,
+    pub final_bitrate_kbps: u64,
+}
+
 #[tauri::command]
-async fn encode_target_size(app: AppHandle, args: TargetEncodeArgs) -> Result<(), String> {
+async fn encode_target_size(app: AppHandle, args: TargetEncodeArgs) -> Result<TargetEncodeResult, String> {
     if BUSY.swap(true, Ordering::SeqCst) {
         return Err("уже выполняется кодирование".into());
     }
-    let result = task::spawn_blocking(move || -> Result<(), String> {
+    let result = task::spawn_blocking(move || -> Result<TargetEncodeResult, String> {
         let bitrate = calculate_target_video_bitrate(args.duration_sec, args.audio_bitrate_kbps, args.target_mb)?;
         let encoder = pick_encoder(&args.codec);
         let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
         let passlog = std::env::temp_dir().join(format!("rtx_target_pass_{stamp}"));
         std::fs::create_dir_all(&passlog).map_err(|e| format!("temp: {e}"))?;
-        if let Some(parent) = Path::new(&args.output).parent() {
+        let output = PathBuf::from(&args.output);
+        if let Some(parent) = output.parent() {
             std::fs::create_dir_all(parent).map_err(|e| format!(".output: {e}"))?;
         }
+        let target_bytes = (args.target_mb * 1024.0 * 1024.0).round() as u64;
 
         let mut vf: Vec<String> = Vec::new();
         if args.hdr_to_sdr && ffmpeg_filter_available("zscale") && ffmpeg_filter_available("tonemap") {
@@ -1192,7 +1205,7 @@ async fn encode_target_size(app: AppHandle, args: TargetEncodeArgs) -> Result<()
             vf.push(format!("scale={width}:{height}:flags=lanczos"));
         }
 
-        let build_command = |pass: Option<u8>| -> Command {
+        let build_command = |pass: Option<u8>, out: &Path, video_kbps: u64| -> Command {
             let mut cmd = hidden_command(tool_path("ffmpeg"));
             cmd.args(["-hide_banner", "-y", "-progress", "pipe:1", "-nostats"]);
             if let Some(ss) = args.trim_in.filter(|v| *v > 0.0) {
@@ -1222,11 +1235,11 @@ async fn encode_target_size(app: AppHandle, args: TargetEncodeArgs) -> Result<()
                 "-c:v",
                 &encoder,
                 "-b:v",
-                &format!("{}k", bitrate.video_kbps),
+                &format!("{video_kbps}k"),
                 "-maxrate",
-                &format!("{}k", bitrate.video_kbps),
+                &format!("{video_kbps}k"),
                 "-bufsize",
-                &format!("{}k", bitrate.video_kbps * 2),
+                &format!("{}k", video_kbps * 2),
             ]);
             match args.audio.as_str() {
                 "copy" => {
@@ -1245,35 +1258,89 @@ async fn encode_target_size(app: AppHandle, args: TargetEncodeArgs) -> Result<()
                 if pass == 1 {
                     cmd.args(["-an", "-f", "null", "-"]);
                 } else {
-                    cmd.arg(&args.output);
+                    cmd.arg(out);
                 }
             } else {
-                cmd.arg(&args.output);
+                cmd.arg(out);
             }
             cmd
         };
 
         let two_pass = encoder == "libx264" || encoder == "libx265";
-        let code = if two_pass {
-            let mut first = build_command(Some(1));
-            let _ = app.emit("engine-log", "Пасс 1/2: анализ битрейта".to_string());
-            let first_code = run_ffmpeg_pass(&app, &mut first, args.duration_sec)?;
-            if first_code != 0 {
-                let _ = std::fs::remove_dir_all(&passlog);
-                let _ = app.emit("engine-done", first_code);
-                return Err(format!("ffmpeg pass 1 завершился с кодом {first_code}"));
+        let max_attempts: u32 = if two_pass { 1 } else { 3 };
+        let mut current_kbps = bitrate.video_kbps;
+        let mut best: Option<(u64, u64, u64, PathBuf, u32)> = None;
+        let mut trials: Vec<PathBuf> = Vec::new();
+
+        for attempt in 1..=max_attempts {
+            let trial = if max_attempts == 1 {
+                output.clone()
+            } else {
+                let stem = output.file_stem().unwrap_or_default().to_string_lossy();
+                let ext = output.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_else(|| ".mp4".into());
+                output.with_file_name(format!("{stem}_try{attempt}{ext}"))
+            };
+            if two_pass {
+                let mut first = build_command(Some(1), &trial, current_kbps);
+                let _ = app.emit("engine-log", "Пасс 1/2: анализ битрейта".to_string());
+                let first_code = run_ffmpeg_pass(&app, &mut first, args.duration_sec)?;
+                if first_code != 0 {
+                    let _ = std::fs::remove_dir_all(&passlog);
+                    let _ = app.emit("engine-done", first_code);
+                    return Err(format!("ffmpeg pass 1 завершился с кодом {first_code}"));
+                }
             }
-            let mut second = build_command(Some(2));
-            let _ = app.emit("engine-log", "Пасс 2/2: финальное кодирование".to_string());
-            run_ffmpeg_pass(&app, &mut second, args.duration_sec)?
-        } else {
-            let mut single = build_command(None);
-            let _ = app.emit("engine-log", format!("Кодирование: {encoder}, VBV-лимит {}k", bitrate.video_kbps));
-            run_ffmpeg_pass(&app, &mut single, args.duration_sec)?
-        };
+            let mut final_cmd = build_command(if two_pass { Some(2) } else { None }, &trial, current_kbps);
+            if two_pass {
+                let _ = app.emit("engine-log", "Пасс 2/2: финальное кодирование".to_string());
+            } else {
+                let _ = app.emit("engine-log", format!("Кодирование: {encoder}, VBV-лимит {current_kbps}k, попытка {attempt}/{max_attempts}"));
+            }
+            let code = run_ffmpeg_pass(&app, &mut final_cmd, args.duration_sec)?;
+            if code != 0 {
+                let _ = std::fs::remove_dir_all(&passlog);
+                let _ = app.emit("engine-done", code);
+                return Err(format!("ffmpeg завершился с кодом {code}"));
+            }
+            let size = std::fs::metadata(&trial).map(|m| m.len()).unwrap_or(0);
+            let diff = size.abs_diff(target_bytes);
+            let _ = app.emit("engine-log", format!("Размер файла: {:.2} МБ (цель {:.2} МБ)", size as f64 / 1048576.0, args.target_mb));
+            trials.push(trial.clone());
+            if best.as_ref().map_or(true, |b| diff < b.0) {
+                best = Some((diff, size, current_kbps, trial, attempt));
+            }
+            if two_pass || diff <= (target_bytes as f64 * 0.03).round() as u64 || attempt == max_attempts {
+                break;
+            }
+            let factor = if size > 0 { target_bytes as f64 / size as f64 } else { 1.2 };
+            current_kbps = ((current_kbps as f64 * factor).round() as u64).clamp(32, 200_000);
+            let _ = app.emit("engine-log", format!("Пересчёт битрейта: {current_kbps}k по реальному размеру"));
+        }
+
         let _ = std::fs::remove_dir_all(&passlog);
-        let _ = app.emit("engine-done", code);
-        Ok(())
+        let (_, final_size, final_kbps, best_path, attempts) = best.ok_or("не удалось измерить результат")?;
+        if best_path != output {
+            std::fs::copy(&best_path, &output).map_err(|e| format!("не удалось сохранить результат: {e}"))?;
+        }
+        for p in &trials {
+            if p != &output && p != &best_path {
+                let _ = std::fs::remove_file(p);
+            }
+        }
+        if best_path != output {
+            let _ = std::fs::remove_file(&best_path);
+        }
+        let _ = app.emit(
+            "engine-log",
+            format!("Финальный размер: {:.2} МБ (цель {:.2} МБ, попыток {})", final_size as f64 / 1048576.0, args.target_mb, attempts),
+        );
+        let _ = app.emit("engine-done", 0);
+        Ok(TargetEncodeResult {
+            final_size_bytes: final_size,
+            target_size_bytes: target_bytes,
+            attempts,
+            final_bitrate_kbps: final_kbps,
+        })
     })
     .await
     .map_err(|e| e.to_string())?;
@@ -2254,6 +2321,230 @@ fn notice_text() -> String {
     include_str!("../../../NOTICE.md").to_string()
 }
 
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct CatalogFile {
+    pub name: String,
+    pub target: String,
+    pub url: Option<String>,
+    #[serde(alias = "size_bytes")]
+    pub size_bytes: u64,
+    pub sha256: String,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelCatalogEntry {
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+    pub description: String,
+    #[serde(alias = "size_bytes")]
+    pub size_bytes: u64,
+    pub sha256: String,
+    pub url: Option<String>,
+    #[serde(alias = "asset_format")]
+    pub asset_format: String,
+    pub target: String,
+    pub files: Vec<CatalogFile>,
+    pub extraction: String,
+    pub notes: String,
+}
+
+static MODEL_BUSY: AtomicBool = AtomicBool::new(false);
+static COMPARE_PROXIES: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+fn catalog_entries() -> Result<Vec<ModelCatalogEntry>, String> {
+    serde_json::from_str(include_str!("model_catalog.json")).map_err(|e| format!("ошибка каталога моделей: {e}"))
+}
+
+fn safe_model_path(target: &str) -> Result<PathBuf, String> {
+    let rel = Path::new(target);
+    if rel.components().any(|c| !matches!(c, Component::Normal(_))) {
+        return Err("недопустимый путь модели".into());
+    }
+    Ok(models_dir().join(rel))
+}
+
+#[tauri::command]
+fn list_downloadable_models() -> Result<Vec<ModelCatalogEntry>, String> {
+    catalog_entries()
+}
+
+#[tauri::command]
+fn installed_model_ids() -> Result<Vec<String>, String> {
+    let mut result = Vec::new();
+    for entry in catalog_entries()? {
+        let installed = entry.files.iter().all(|f| {
+            safe_model_path(&f.target)
+                .map(|p| p.is_file() && std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0) == f.size_bytes)
+                .unwrap_or(false)
+        });
+        if installed {
+            result.push(entry.id);
+        }
+    }
+    Ok(result)
+}
+
+#[tauri::command]
+async fn download_model(app: AppHandle, id: String) -> Result<(), String> {
+    if MODEL_BUSY.swap(true, Ordering::SeqCst) {
+        return Err("уже идёт загрузка модели".into());
+    }
+    let result = async {
+        let entry = catalog_entries()?
+            .into_iter()
+            .find(|e| e.id == id)
+            .ok_or("модель не найдена в каталоге")?;
+        let client = reqwest::Client::builder()
+            .user_agent("RTX-Media-Master/4.2.1")
+            .build()
+            .map_err(|e| e.to_string())?;
+        for file in &entry.files {
+            let url = file.url.as_deref().ok_or_else(|| {
+                format!("нет официального URL для {} — скачивание недоступно", file.name)
+            })?;
+            let dest = safe_model_path(&file.target)?;
+            if let Some(parent) = dest.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| format!("models: {e}"))?;
+            }
+            let response = client
+                .get(url)
+                .send()
+                .await
+                .map_err(|e| format!("загрузка {}: {e}", file.name))?
+                .error_for_status()
+                .map_err(|e| format!("сервер вернул ошибку для {}: {e}", file.name))?;
+            let total = response.content_length().unwrap_or(file.size_bytes);
+            let tmp = dest.with_file_name(format!("{}.part", dest.file_name().unwrap_or_default().to_string_lossy()));
+            let mut output = File::create(&tmp).map_err(|e| format!("temp model: {e}"))?;
+            let mut stream = response.bytes_stream();
+            let mut hasher = Sha256::new();
+            let mut downloaded = 0u64;
+            let started = Instant::now();
+            let mut last_emit = Instant::now();
+            while let Some(chunk) = stream.next().await {
+                let chunk = chunk.map_err(|e| format!("поток {}: {e}", file.name))?;
+                output.write_all(&chunk).map_err(|e| format!("запись {}: {e}", file.name))?;
+                hasher.update(&chunk);
+                downloaded += chunk.len() as u64;
+                if last_emit.elapsed().as_millis() >= 100 {
+                    let speed = downloaded as f64 / started.elapsed().as_secs_f64().max(0.001);
+                    let _ = app.emit(
+                        "model-download",
+                        serde_json::json!({
+                            "id": id,
+                            "file": file.name,
+                            "downloaded": downloaded,
+                            "total": total,
+                            "speedBps": speed,
+                            "percent": ((downloaded as f64 / total.max(1) as f64) * 100.0).min(100.0),
+                        }),
+                    );
+                    last_emit = Instant::now();
+                }
+            }
+            output.flush().map_err(|e| e.to_string())?;
+            drop(output);
+            if downloaded != file.size_bytes {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(format!("размер {} не совпал: {downloaded} вместо {}", file.name, file.size_bytes));
+            }
+            let actual_hash: String = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
+            if actual_hash != file.sha256 {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(format!("SHA-256 {} не совпал", file.name));
+            }
+            if dest.exists() {
+                let _ = std::fs::remove_file(&dest);
+            }
+            std::fs::rename(&tmp, &dest).map_err(|e| format!("не удалось установить {}: {e}", file.name))?;
+            let _ = app.emit(
+                "model-download",
+                serde_json::json!({
+                    "id": id,
+                    "file": file.name,
+                    "downloaded": downloaded,
+                    "total": total,
+                    "speedBps": downloaded as f64 / started.elapsed().as_secs_f64().max(0.001),
+                    "percent": 100.0,
+                }),
+            );
+        }
+        Ok(())
+    }
+    .await;
+    MODEL_BUSY.store(false, Ordering::SeqCst);
+    result
+}
+
+#[tauri::command]
+fn delete_model(id: String) -> Result<(), String> {
+    let entry = catalog_entries()?.into_iter().find(|e| e.id == id).ok_or("модель не найдена")?;
+    for file in &entry.files {
+        let path = safe_model_path(&file.target)?;
+        if path.exists() {
+            std::fs::remove_file(&path).map_err(|e| format!("не удалось удалить {}: {e}", file.name))?;
+        }
+    }
+    if let Some(parent) = safe_model_path(&entry.target)?.parent() {
+        let _ = std::fs::remove_dir(parent);
+    }
+    Ok(())
+}
+
+fn probe_video_codec(path: &str) -> Option<String> {
+    let output = hidden_command(tool_path("ffprobe"))
+        .args([
+            "-v", "quiet", "-select_streams", "v:0", "-show_entries", "stream=codec_name",
+            "-print_format", "json", path,
+        ])
+        .output()
+        .ok()?;
+    let data: Value = serde_json::from_slice(&output.stdout).ok()?;
+    data.get("streams")
+        .and_then(|v| v.get(0))
+        .and_then(|s| s.get("codec_name"))
+        .and_then(|c| c.as_str())
+        .map(|s| s.to_string())
+}
+
+#[tauri::command]
+async fn prepare_compare_proxy(app: AppHandle, path: String) -> Result<String, String> {
+    let codec = probe_video_codec(&path).unwrap_or_default();
+    let ext = Path::new(&path).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    if (ext == "mp4" || ext == "m4v") && codec == "h264" {
+        return Ok(path);
+    }
+    let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
+    let proxy = std::env::temp_dir().join(format!("rtx_compare_proxy_{stamp}.mp4"));
+    let duration = probe_video_info(&path).map(|v| v.0).unwrap_or(0.0);
+    let mut cmd = hidden_command(tool_path("ffmpeg"));
+    cmd.args([
+        "-hide_banner", "-y", "-progress", "pipe:1", "-nostats", "-i", &path,
+        "-c:v", "libx264", "-preset", "ultrafast", "-crf", "23", "-pix_fmt", "yuv420p",
+        "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart",
+    ]);
+    cmd.arg(&proxy);
+    let code = run_ffmpeg_pass(&app, &mut cmd, duration)?;
+    if code != 0 {
+        let _ = std::fs::remove_file(&proxy);
+        return Err(format!("ffmpeg proxy завершился с кодом {code}"));
+    }
+    COMPARE_PROXIES.lock().unwrap().push(proxy.clone());
+    Ok(proxy.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+fn cleanup_compare_proxies() -> Result<(), String> {
+    let mut proxies = COMPARE_PROXIES.lock().unwrap();
+    for path in proxies.drain(..) {
+        let _ = std::fs::remove_file(path);
+    }
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -2292,8 +2583,102 @@ pub fn run() {
             extended_diagnostics,
             app_version,
             license_text,
-            notice_text
+            notice_text,
+            list_downloadable_models,
+            installed_model_ids,
+            download_model,
+            delete_model,
+            prepare_compare_proxy,
+            cleanup_compare_proxies
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn target_bitrate_formula_is_exact() {
+        let result = calculate_target_video_bitrate(10.0, 128, 10.0).unwrap();
+        assert_eq!(result.video_kbps, 8051);
+        assert_eq!(result.audio_kbps, 128);
+        assert!(result.overhead_kbps > 0);
+        assert_eq!(result.total_kbps, 83886);
+    }
+
+    #[test]
+    fn ffmpeg_progress_parser_reads_percent() {
+        assert_eq!(parse_percent(" 45.3%"), Some(45));
+        assert_eq!(parse_percent("done"), None);
+        assert_eq!(parse_percent("whisper progress = 100%"), None);
+    }
+
+    fn collect_translated_keys(source: &str) -> Vec<String> {
+        let bytes = source.as_bytes();
+        let mut keys = Vec::new();
+        let mut i = 0;
+        while i + 3 < bytes.len() {
+            if &bytes[i..i + 3] == b"t(\"" {
+                let start = i + 3;
+                let mut j = start;
+                let mut escaped = false;
+                while j < bytes.len() {
+                    let b = bytes[j];
+                    if escaped {
+                        escaped = false;
+                    } else if b == b'\\' {
+                        escaped = true;
+                    } else if b == b'"' {
+                        break;
+                    }
+                    j += 1;
+                }
+                if j < bytes.len() {
+                    let key = &source[start..j];
+                    if !key.is_empty()
+                        && !key.contains('{')
+                        && !key.contains('}')
+                        && key.chars().any(|c| ('\u{0400}'..='\u{04FF}').contains(&c))
+                    {
+                        keys.push(key.to_string());
+                    }
+                }
+                i = j + 1;
+            } else {
+                i += 1;
+            }
+        }
+        keys.sort();
+        keys.dedup();
+        keys
+    }
+
+    #[test]
+    fn russian_ui_strings_have_english_translation() {
+        let app_source = include_str!("../../src/App.tsx");
+        let i18n_source = include_str!("../../src/i18n.ts");
+        let missing: Vec<String> = collect_translated_keys(app_source)
+            .into_iter()
+            .filter(|key| !i18n_source.contains(key.as_str()))
+            .collect();
+        assert!(missing.is_empty(), "непереведённые строки: {missing:?}");
+    }
+
+    #[test]
+    fn model_catalog_contains_only_real_urls_or_explicit_null() {
+        let entries = catalog_entries().unwrap();
+        assert_eq!(entries.len(), 9);
+        for entry in entries {
+            assert!(!entry.files.is_empty());
+            for file in entry.files {
+                assert!(file.size_bytes > 0);
+                assert_eq!(file.sha256.len(), 64);
+                if file.url.is_none() {
+                    assert!(entry.notes.contains("URL"));
+                }
+            }
+        }
+    }
 }

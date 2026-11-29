@@ -1,4 +1,4 @@
-# NOTICE — RTX Media Master v4.2.0
+# NOTICE — RTX Media Master v4.2.1
 
 RTX Media Master is distributed as a Tauri 2 desktop application for Windows.
 The repository contains source code only. Runtime binaries and model files are

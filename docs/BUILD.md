@@ -1,4 +1,4 @@
-# Сборка из исходников (v4.2.0)
+# Сборка из исходников (v4.2.1)
 
 RTX Media Master — приложение на **Tauri 2 + React 19 + TypeScript + Rust**. Вся оркестрация обработки видео выполняется нативным Rust-кодом в `src-tauri`; внешние утилиты запускаются как дочерние процессы без консольных окон.
 
@@ -20,9 +20,10 @@ RTX Media Master — приложение на **Tauri 2 + React 19 + TypeScript
 - `realesrgan-ncnn-vulkan-x86_64-pc-windows-msvc.exe`
 - `whisper-cli.exe` и DLL-библиотеки whisper.cpp
 - `rtx_engine-x86_64-pc-windows-msvc.exe` и его `_internal/`
-- `models/` с моделями RIFE, Real-ESRGAN и GGML-моделями Whisper
 
-При сборке `tauri.conf.json` раскладывает их по категориям `bin/`, `engine/`, `models/` рядом с `rtx-media-master.exe`.
+Начиная с v4.2.1 веса моделей **не включаются в установщик**: `models/` отсутствует в `bundle.resources`. Модели RIFE, Real-ESRGAN и Whisper GGML скачиваются пользователем через «Диагностика → Менеджер моделей» с проверкой SHA-256. Для локальной разработки модели можно положить в `rtx-media-master/src-tauri/binaries/models/`.
+
+При сборке `tauri.conf.json` раскладывает бинарники по категориям `bin/` и `engine/` рядом с `rtx-media-master.exe`; папка `models/` создаётся менеджером моделей при первом скачивании.
 
 ## Разработка
 
@@ -43,7 +44,7 @@ npm run tauri build
 Готовый установщик появится по пути:
 
 ```
-rtx-media-master/src-tauri/target/release/bundle/nsis/RTX Media Master v4.2 — Novator Edition_4.2.0_x64-setup.exe
+rtx-media-master/src-tauri/target/release/bundle/nsis/RTX Media Master v4.2.1 — Novator Edition_4.2.1_x64-setup.exe
 ```
 
 Проверка перед коммитом:

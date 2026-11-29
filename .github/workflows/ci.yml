@@ -1,0 +1,72 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  frontend:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: rtx-media-master
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: rtx-media-master/package-lock.json
+      - name: Install dependencies
+        run: npm ci
+      - name: Build frontend
+        run: npm.cmd run build
+
+  rust:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Check Rust crate
+        run: cargo check --manifest-path rtx-media-master/src-tauri/Cargo.toml
+      - name: Test Rust crate
+        run: cargo test --manifest-path rtx-media-master/src-tauri/Cargo.toml
+
+  i18n:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify Cyrillic UI strings exist in the i18n dictionary
+        run: |
+          $dict = Get-Content -LiteralPath 'rtx-media-master/src/i18n.ts' -Encoding UTF8 -Raw
+          $app  = Get-Content -LiteralPath 'rtx-media-master/src/App.tsx' -Encoding UTF8 -Raw
+
+          # Dictionary keys are the quoted left-hand sides of `en` entries.
+          $keys = @([regex]::Matches($dict, '"((?:[^"\\]|\\.)*)"\s*:') |
+            ForEach-Object { $_.Groups[1].Value })
+          $known = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+          foreach ($key in $keys) { [void]$known.Add($key) }
+
+          # Known false positive: a malformed JSX fragment, not a UI string.
+          $falsePositive = [regex]::Escape('{subOutputPath()')
+
+          $cyr = '[\u0400-\u04FF\u0500-\u052F]'
+          $missing = @([regex]::Matches($app, '"([^"\r\n]*' + $cyr + '[^"\r\n]*)"') |
+            ForEach-Object { $_.Groups[1].Value } |
+            Where-Object { -not $known.Contains($_) -and $_ -notmatch $falsePositive } |
+            Sort-Object -Unique)
+
+          if ($missing.Count -gt 0) {
+            Write-Error ("Missing i18n dictionary keys for Cyrillic literal(s) in App.tsx:`n  " + ($missing -join "`n  "))
+            exit 1
+          }
+          Write-Host ("i18n OK: {0} dictionary keys checked." -f $keys.Count)

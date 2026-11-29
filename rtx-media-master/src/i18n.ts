@@ -251,6 +251,26 @@ const en: Record<string, string> = {
   "Стек технологий": "Technology stack",
   "файлов": "files",
   "данные из ffprobe": "data from ffprobe",
+  "Выход:": "Output:",
+  "по системным кодектам": "via system codecs",
+  // v4.2.1 — online model manager and exact-size proxy
+  "Менеджер моделей": "Model manager",
+  "Онлайн-каталог моделей": "Online model catalog",
+  "Доступные модели": "Available models",
+  "Установлено": "Installed",
+  "Не установлено": "Not installed",
+  "Скачать": "Download",
+  "Скачивание…": "Downloading…",
+  "Установить": "Install",
+  "Нет официального URL": "No official URL",
+  "Нет моделей для этого инструмента": "No models for this tool",
+  "Проверка каталога…": "Loading catalog…",
+  "Точные размеры и SHA-256 из реальных файлов": "Exact sizes and SHA-256 from real files",
+  "Загрузка идёт, не закрывайте приложение": "Download in progress, do not close the app",
+  "Модель скачана и проверена": "Model downloaded and verified",
+  "Финальный размер": "Final size",
+  "Попыток": "attempts",
+  "Прокси создаётся только для несовместимых форматов": "Proxy is created only for incompatible formats",
 };
 
 export function t(ru: string): string {

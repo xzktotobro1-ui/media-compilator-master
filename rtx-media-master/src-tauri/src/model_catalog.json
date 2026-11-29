@@ -1,0 +1,270 @@
+[
+  {
+    "id": "rife-v4.26",
+    "name": "RIFE v4.26",
+    "kind": "RIFE",
+    "description": "Интерполяция кадров RIFE 4.26 (ncnn/Vulkan), улучшенная модель 4.x.",
+    "size_bytes": 11360684,
+    "sha256": "94d58e30b75d7c7609cfa6f3bdad524deddd14f5f75e85c36d2f827ef5c64731",
+    "url": "https://raw.githubusercontent.com/TNTwise/rife-ncnn-vulkan/master/models/rife-v4.26/flownet.bin",
+    "asset_format": "dir",
+    "target": "rife-v4.26",
+    "files": [
+      {
+        "name": "flownet.bin",
+        "target": "rife-v4.26/flownet.bin",
+        "url": "https://raw.githubusercontent.com/TNTwise/rife-ncnn-vulkan/master/models/rife-v4.26/flownet.bin",
+        "size_bytes": 11360684,
+        "sha256": "94d58e30b75d7c7609cfa6f3bdad524deddd14f5f75e85c36d2f827ef5c64731"
+      },
+      {
+        "name": "flownet.param",
+        "target": "rife-v4.26/flownet.param",
+        "url": "https://raw.githubusercontent.com/TNTwise/rife-ncnn-vulkan/master/models/rife-v4.26/flownet.param",
+        "size_bytes": 67885,
+        "sha256": "79f16c28903f93f8308f0c4c947f8c7e0c17d99a57b85473e5f298dd578d137b"
+      }
+    ],
+    "extraction": "Без распаковки: сохранить оба файла в каталог models/rife-v4.26/.",
+    "notes": "Верхний size_bytes/sha256 относится к flownet.bin. Источник — поддерживаемый форк TNTwise/rife-ncnn-vulkan (апстрим nihui останавливается на v4.6)."
+  },
+  {
+    "id": "rife-v4.25-lite",
+    "name": "RIFE v4.25 lite",
+    "kind": "RIFE",
+    "description": "Облегчённая модель RIFE 4.25 (ncnn/Vulkan) для быстрой интерполяции.",
+    "size_bytes": 11276252,
+    "sha256": "350a15e464bea5ad378e06c0fb43996e90a0d35653d5a6ef6bc980d832538fb7",
+    "url": "https://raw.githubusercontent.com/TNTwise/rife-ncnn-vulkan/master/models/rife-v4.25-lite/flownet.bin",
+    "asset_format": "dir",
+    "target": "rife-v4.25-lite",
+    "files": [
+      {
+        "name": "flownet.bin",
+        "target": "rife-v4.25-lite/flownet.bin",
+        "url": "https://raw.githubusercontent.com/TNTwise/rife-ncnn-vulkan/master/models/rife-v4.25-lite/flownet.bin",
+        "size_bytes": 11276252,
+        "sha256": "350a15e464bea5ad378e06c0fb43996e90a0d35653d5a6ef6bc980d832538fb7"
+      },
+      {
+        "name": "flownet.param",
+        "target": "rife-v4.25-lite/flownet.param",
+        "url": "https://raw.githubusercontent.com/TNTwise/rife-ncnn-vulkan/master/models/rife-v4.25-lite/flownet.param",
+        "size_bytes": 35830,
+        "sha256": "e55b76f197b89637dc824ce89e64878df419214d3cf6a10aea0283c61b93a908"
+      }
+    ],
+    "extraction": "Без распаковки: сохранить оба файла в каталог models/rife-v4.25-lite/.",
+    "notes": "Верхний size_bytes/sha256 относится к flownet.bin. Источник — TNTwise/rife-ncnn-vulkan."
+  },
+  {
+    "id": "rife-v4.6",
+    "name": "RIFE v4.6",
+    "kind": "RIFE",
+    "description": "Классическая модель RIFE 4.6 в ncnn-формате из официального репозитория nihui.",
+    "size_bytes": 10614320,
+    "sha256": "f334ed2260149ce0188a6dcf049844e8b0cdd912e01cbcfb63553157d2508958",
+    "url": "https://raw.githubusercontent.com/nihui/rife-ncnn-vulkan/master/models/rife-v4.6/flownet.bin",
+    "asset_format": "dir",
+    "target": "rife-v4.6",
+    "files": [
+      {
+        "name": "flownet.bin",
+        "target": "rife-v4.6/flownet.bin",
+        "url": "https://raw.githubusercontent.com/nihui/rife-ncnn-vulkan/master/models/rife-v4.6/flownet.bin",
+        "size_bytes": 10614320,
+        "sha256": "f334ed2260149ce0188a6dcf049844e8b0cdd912e01cbcfb63553157d2508958"
+      },
+      {
+        "name": "flownet.param",
+        "target": "rife-v4.6/flownet.param",
+        "url": "https://raw.githubusercontent.com/nihui/rife-ncnn-vulkan/master/models/rife-v4.6/flownet.param",
+        "size_bytes": 16532,
+        "sha256": "724569596bcd1e7b9fa50455c604777ebed99746d2ef40aa86e31b5725f1053c"
+      }
+    ],
+    "extraction": "Без распаковки: сохранить оба файла в каталог models/rife-v4.6/.",
+    "notes": "Верхний size_bytes/sha256 относится к flownet.bin. Хэши официальных файлов, скачанных с указанного URL."
+  },
+  {
+    "id": "rife-anime",
+    "name": "RIFE Anime",
+    "kind": "RIFE",
+    "description": "Официальная аниме-модель RIFE 1.8 (rife-anime) в ncnn-формате.",
+    "size_bytes": 26885536,
+    "sha256": "ab459482f6c20294c40e94c802d09be34f5dc246576499acfd2d49c03b6cea9a",
+    "url": "https://raw.githubusercontent.com/nihui/rife-ncnn-vulkan/master/models/rife-anime/flownet.bin",
+    "asset_format": "dir",
+    "target": "rife-anime",
+    "files": [
+      {
+        "name": "flownet.bin",
+        "target": "rife-anime/flownet.bin",
+        "url": "https://raw.githubusercontent.com/nihui/rife-ncnn-vulkan/master/models/rife-anime/flownet.bin",
+        "size_bytes": 26885536,
+        "sha256": "ab459482f6c20294c40e94c802d09be34f5dc246576499acfd2d49c03b6cea9a"
+      },
+      {
+        "name": "flownet.param",
+        "target": "rife-anime/flownet.param",
+        "url": "https://raw.githubusercontent.com/nihui/rife-ncnn-vulkan/master/models/rife-anime/flownet.param",
+        "size_bytes": 27147,
+        "sha256": "489e0354acd91525100a858236b8a2624a76f963cb2c848ce8b90ab734db278f"
+      },
+      {
+        "name": "contextnet.bin",
+        "target": "rife-anime/contextnet.bin",
+        "url": "https://raw.githubusercontent.com/nihui/rife-ncnn-vulkan/master/models/rife-anime/contextnet.bin",
+        "size_bytes": 3192340,
+        "sha256": "abc4bdcc425726268d55fe380b7615e8dc6b3feba69986ce861321b1b8cc5dc6"
+      },
+      {
+        "name": "contextnet.param",
+        "target": "rife-anime/contextnet.param",
+        "url": "https://raw.githubusercontent.com/nihui/rife-ncnn-vulkan/master/models/rife-anime/contextnet.param",
+        "size_bytes": 5761,
+        "sha256": "4dd4534e6f1ba959cb98d26818fad6c4ef177ab76646adc2bb76470bc1a7c7a4"
+      },
+      {
+        "name": "fusionnet.bin",
+        "target": "rife-anime/fusionnet.bin",
+        "url": "https://raw.githubusercontent.com/nihui/rife-ncnn-vulkan/master/models/rife-anime/fusionnet.bin",
+        "size_bytes": 29962920,
+        "sha256": "006cdedc84c20f30825ab65a44655ee6baf181573118ca039a344dc6adff7cd9"
+      },
+      {
+        "name": "fusionnet.param",
+        "target": "rife-anime/fusionnet.param",
+        "url": "https://raw.githubusercontent.com/nihui/rife-ncnn-vulkan/master/models/rife-anime/fusionnet.param",
+        "size_bytes": 8357,
+        "sha256": "a611008cc4dd28120e3d49fbcc34d252b3ce71e98db82b4ceca3b1efc6296aa7"
+      }
+    ],
+    "extraction": "Без распаковки: сохранить все 6 файлов в каталог models/rife-anime/.",
+    "notes": "Верхний size_bytes/sha256 относится к flownet.bin. Официальная ближайшая аниме-модель (upstream 1.8)."
+  },
+  {
+    "id": "realesrgan-x4plus",
+    "name": "Real-ESRGAN x4plus (ncnn)",
+    "kind": "RealESRGAN",
+    "description": "Универсальная модель апскейла Real-ESRGAN x4 в ncnn-формате.",
+    "size_bytes": 33424520,
+    "sha256": "713ee713b0353afaa27976f0563a64a5043bd70b9bd8936c2e26e25ebcdbcddf",
+    "url": null,
+    "asset_format": "bin+param",
+    "target": "realesrgan-x4plus.bin",
+    "files": [
+      {
+        "name": "realesrgan-x4plus.bin",
+        "target": "realesrgan-x4plus.bin",
+        "url": null,
+        "size_bytes": 33424520,
+        "sha256": "713ee713b0353afaa27976f0563a64a5043bd70b9bd8936c2e26e25ebcdbcddf"
+      },
+      {
+        "name": "realesrgan-x4plus.param",
+        "target": "realesrgan-x4plus.param",
+        "url": null,
+        "size_bytes": 116029,
+        "sha256": "35330ececcea33b6c397a72548e788d5d53becee4734c50b7fada36e89f10a86"
+      }
+    ],
+    "extraction": "Без распаковки: оба файла должны лежать непосредственно в models/.",
+    "notes": "Прямой официальный URL для ncnn .bin/.param не найден. Размеры и хэши — из реальной локальной копии; скачивание отключено честно."
+  },
+  {
+    "id": "realesr-animevideov3-x4",
+    "name": "RealESRGAN AnimeVideo v3 (x4, ncnn)",
+    "kind": "RealESRGAN",
+    "description": "Аниме-модель Real-ESRGAN AnimeVideo v3 с масштабированием 4x в ncnn-формате.",
+    "size_bytes": 1247368,
+    "sha256": "548a36f9c3f4ab8da56cd3b13badf23968bee207b396dad14d04b830e5f2ab2d",
+    "url": null,
+    "asset_format": "bin+param",
+    "target": "realesr-animevideov3-x4.bin",
+    "files": [
+      {
+        "name": "realesr-animevideov3-x4.bin",
+        "target": "realesr-animevideov3-x4.bin",
+        "url": null,
+        "size_bytes": 1247368,
+        "sha256": "548a36f9c3f4ab8da56cd3b13badf23968bee207b396dad14d04b830e5f2ab2d"
+      },
+      {
+        "name": "realesr-animevideov3-x4.param",
+        "target": "realesr-animevideov3-x4.param",
+        "url": null,
+        "size_bytes": 3077,
+        "sha256": "850a248e7c14c27e5bd8cf7265113a9441036a7db63963bb8aa5169d788a435e"
+      }
+    ],
+    "extraction": "Без распаковки: оба файла должны лежать непосредственно в models/.",
+    "notes": "Прямой официальный URL для ncnn-файлов не найден. Размеры и хэши — из реальной локальной копии; скачивание отключено честно."
+  },
+  {
+    "id": "ggml-tiny",
+    "name": "Whisper GGML tiny",
+    "kind": "Whisper",
+    "description": "Компактная модель распознавания речи whisper.cpp tiny (GGML).",
+    "size_bytes": 77691713,
+    "sha256": "be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21",
+    "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.bin",
+    "asset_format": "bin",
+    "target": "ggml-tiny.bin",
+    "files": [
+      {
+        "name": "ggml-tiny.bin",
+        "target": "ggml-tiny.bin",
+        "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.bin",
+        "size_bytes": 77691713,
+        "sha256": "be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21"
+      }
+    ],
+    "extraction": "Без распаковки: положить ggml-tiny.bin в models/.",
+    "notes": "URL проверен HEAD-запросом: HTTP 200, Content-Length совпадает с локальным файлом."
+  },
+  {
+    "id": "ggml-base",
+    "name": "Whisper GGML base",
+    "kind": "Whisper",
+    "description": "Базовая модель распознавания речи whisper.cpp base (GGML).",
+    "size_bytes": 147951465,
+    "sha256": "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe",
+    "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin",
+    "asset_format": "bin",
+    "target": "ggml-base.bin",
+    "files": [
+      {
+        "name": "ggml-base.bin",
+        "target": "ggml-base.bin",
+        "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin",
+        "size_bytes": 147951465,
+        "sha256": "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe"
+      }
+    ],
+    "extraction": "Без распаковки: положить ggml-base.bin в models/.",
+    "notes": "URL проверен HEAD-запросом: HTTP 200, Content-Length совпадает с локальным файлом."
+  },
+  {
+    "id": "ggml-small",
+    "name": "Whisper GGML small",
+    "kind": "Whisper",
+    "description": "Модель распознавания речи whisper.cpp small (GGML), более точная чем base.",
+    "size_bytes": 487601967,
+    "sha256": "1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b",
+    "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.bin",
+    "asset_format": "bin",
+    "target": "ggml-small.bin",
+    "files": [
+      {
+        "name": "ggml-small.bin",
+        "target": "ggml-small.bin",
+        "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.bin",
+        "size_bytes": 487601967,
+        "sha256": "1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b"
+      }
+    ],
+    "extraction": "Без распаковки: положить ggml-small.bin в models/.",
+    "notes": "Файл реально скачан с указанного URL, размер и SHA-256 вычислены по скачанным байтам."
+  }
+]

@@ -1,10 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open, save } from "@tauri-apps/plugin-dialog";
-import { openPath, openUrl } from "@tauri-apps/plugin-opener";
+import { openPath } from "@tauri-apps/plugin-opener";
 import { sendNotification } from "@tauri-apps/plugin-notification";
 import { AnimatePresence, motion } from "framer-motion";
 import {
@@ -30,6 +30,7 @@ import {
   Pause,
   Play,
   Plus,
+  RefreshCw,
   RotateCcw,
   ScanLine,
   Scissors,
@@ -52,6 +53,8 @@ import appLogo from "./assets/logo.png";
 import { getLang, setLang, t, type Lang } from "./i18n";
 import "./App.css";
 
+const LazyAbout = lazy(() => import("./components/AboutPanel"));
+
 type GpuInfo = {
   name: string;
   temperature_c: number | null;
@@ -71,6 +74,35 @@ type ColorInfo = { primaries: string; transfer: string; space: string; range: st
 type ModelInfo = { name: string; kind: string; path: string; size_mb: number; size_bytes: number };
 type DiagnosticEntry = { name: string; available: boolean; detail: string };
 type ExtendedDiagnostics = { components: DiagnosticEntry[]; filters: DiagnosticEntry[]; models: ModelInfo[] };
+type CatalogFile = { name: string; target: string; url: string | null; size_bytes: number; sha256: string };
+type ModelCatalogEntry = {
+  id: string;
+  name: string;
+  kind: string;
+  description: string;
+  size_bytes: number;
+  sha256: string;
+  url: string | null;
+  asset_format: string;
+  target: string;
+  files: CatalogFile[];
+  extraction: string;
+  notes: string;
+};
+type ModelDownloadEvent = {
+  id: string;
+  file: string;
+  downloaded: number;
+  total: number;
+  speedBps: number;
+  percent: number;
+};
+type TargetEncodeResult = {
+  finalSizeBytes: number;
+  targetSizeBytes: number;
+  attempts: number;
+  finalBitrateKbps: number;
+};
 type UpscaleArgs = { input: string; output: string; model: string; scale: number; tile: number; format: string };
 type RifeArgs = { input: string; output: string; model: string; factor: number; format: string };
 type SubtitleArgs = {
@@ -332,6 +364,11 @@ export default function App() {
   const [appVersion, setAppVersion] = useState("4.2.0");
   const [licenseText, setLicenseText] = useState("");
   const [noticeText, setNoticeText] = useState("");
+  const [targetResult, setTargetResult] = useState<TargetEncodeResult | null>(null);
+  const [modelCatalog, setModelCatalog] = useState<ModelCatalogEntry[]>([]);
+  const [installedIds, setInstalledIds] = useState<string[]>([]);
+  const [downloading, setDownloading] = useState<string | null>(null);
+  const [downloadProgress, setDownloadProgress] = useState<ModelDownloadEvent | null>(null);
   const videoARef = useRef<HTMLVideoElement>(null);
   const videoBRef = useRef<HTMLVideoElement>(null);
   const encodeStartRef = useRef<number>(0);
@@ -401,8 +438,41 @@ export default function App() {
       })
       .catch(() => {});
     invoke<ComponentStatus[]>("upscale_status").then((v) => alive && setToolStatus(v)).catch(() => {});
+    const refreshCatalog = () => {
+      invoke<ModelCatalogEntry[]>("list_downloadable_models")
+        .then((v) => alive && setModelCatalog(v))
+        .catch(() => {});
+      invoke<string[]>("installed_model_ids")
+        .then((v) => alive && setInstalledIds(v))
+        .catch(() => {});
+    };
+    refreshCatalog();
     return () => {
       alive = false;
+      invoke("cleanup_compare_proxies").catch(() => {});
+    };
+  }, []);
+
+  useEffect(() => {
+    let alive = true;
+    let unlisten: (() => void) | undefined;
+    listen<ModelDownloadEvent>("model-download", (event) => {
+      if (!alive) return;
+      setDownloadProgress(event.payload);
+      if (event.payload.percent >= 100) {
+        setDownloading(null);
+        invoke<string[]>("installed_model_ids").then((v) => alive && setInstalledIds(v)).catch(() => {});
+        invoke<ModelInfo[]>("list_models").then((v) => alive && setModels(v)).catch(() => {});
+      }
+    })
+      .then((fn) => {
+        if (alive) unlisten = fn;
+        else fn();
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+      unlisten?.();
     };
   }, []);
 
@@ -689,7 +759,7 @@ export default function App() {
             : null;
         const clipDuration = testSeconds ?? (trimOut !== null ? trimOut - trimIn : item.duration - trimIn);
         const scaleParts = settings.scale !== "original" ? settings.scale.split("x") : [];
-        await invoke("encode_target_size", {
+        const result = await invoke<TargetEncodeResult>("encode_target_size", {
           args: {
             input: item.path,
             output: `${outDir}\\${outName}`,
@@ -709,7 +779,9 @@ export default function App() {
             trimOut,
           },
         });
+        setTargetResult(result);
       } else {
+        setTargetResult(null);
         await invoke("run_engine", { args: buildArgs(item, testSeconds) });
       }
     } catch (e) {
@@ -765,6 +837,43 @@ export default function App() {
           ? prev
           : list.find((m) => m.kind === "Whisper")?.name || "",
       );
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  const reloadCatalog = async () => {
+    try {
+      const [catalog, installed] = await Promise.all([
+        invoke<ModelCatalogEntry[]>("list_downloadable_models"),
+        invoke<string[]>("installed_model_ids"),
+      ]);
+      setModelCatalog(catalog);
+      setInstalledIds(installed);
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  const downloadCatalogModel = async (entry: ModelCatalogEntry) => {
+    if (downloading) return;
+    setError(null);
+    setDownloading(entry.id);
+    setDownloadProgress(null);
+    try {
+      await invoke("download_model", { id: entry.id });
+      await Promise.all([reloadCatalog(), reloadAi()]);
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setDownloading(null);
+    }
+  };
+
+  const deleteCatalogModel = async (entry: ModelCatalogEntry) => {
+    try {
+      await invoke("delete_model", { id: entry.id });
+      await Promise.all([reloadCatalog(), reloadAi()]);
     } catch (e) {
       setError(String(e));
     }
@@ -1016,8 +1125,9 @@ export default function App() {
     const file = await open({ multiple: false, filters: [{ name: "Video", extensions: ["mp4", "mkv", "mov", "webm", "avi", "m4v"] }] });
     if (!file) return;
     try {
+      const proxy = await invoke<string>("prepare_compare_proxy", { path: file });
       const [url, data] = await Promise.all([
-        invoke<string>("start_video_server", { path: file }),
+        invoke<string>("start_video_server", { path: proxy }),
         invoke("probe_media", { path: file }),
       ]);
       const item = parseProbe(data, file);
@@ -1294,7 +1404,7 @@ export default function App() {
 
             {tab === 1 && (
               <div className="space-y-4">
-                <SectionTitle title={t("Студия сравнения До / После")} subtitle={t("Локальный HTTP-поток с поддержкой Range · WebView2 надёжно играет MP4/H.264; MKV/HEVC — по системным кодекам")} />
+                <SectionTitle title={t("Студия сравнения До / После")} subtitle={t("Локальный HTTP-поток с поддержкой Range · WebView2 надёжно играет MP4/H.264; MKV/HEVC — по системным кодектам")} />
                 <div className="flex flex-wrap gap-2">
                   <Button variant="outline" size="sm" onClick={() => pickCompare("a")}><Upload size={13} />{t("Оригинал")}</Button>
                   <Button variant="outline" size="sm" onClick={() => pickCompare("b")}><Upload size={13} />{t("Результат")}</Button>
@@ -1425,6 +1535,49 @@ export default function App() {
                       </div>
                     ))}
                     {!extended?.models.length && <div className="text-xs text-zinc-600">{t("Проверка…")}</div>}
+                  </div>
+                </Card>
+
+                <Card className="p-5">
+                  <SectionTitle
+                    title={t("Менеджер моделей")}
+                    subtitle={t("Точные размеры и SHA-256 из реальных файлов")}
+                    right={<Button size="sm" variant="outline" onClick={reloadCatalog}><RefreshCw size={13} />{t("Обновить")}</Button>}
+                  />
+                  <div className="max-h-72 space-y-2 overflow-auto pr-1">
+                    {modelCatalog.map((entry) => {
+                      const installed = installedIds.includes(entry.id);
+                      const active = downloading === entry.id;
+                      return (
+                        <div key={entry.id} className="rounded-xl border border-white/[0.06] bg-white/[0.02] p-3">
+                          <div className="flex items-center gap-3">
+                            <Badge tone={entry.kind === "RIFE" ? "cyan" : entry.kind === "Whisper" ? "violet" : "emerald"}>{entry.kind}</Badge>
+                            <div className="min-w-0 flex-1">
+                              <div className="truncate text-xs text-zinc-100">{entry.name}</div>
+                              <div className="truncate text-[10px] text-zinc-500">{entry.description}</div>
+                            </div>
+                            <span className="tabular shrink-0 font-mono text-[10px] text-zinc-400">{(entry.size_bytes / 1048576).toFixed(1)} MB</span>
+                            {installed ? (
+                              <Button size="sm" variant="ghost" onClick={() => deleteCatalogModel(entry)}><Trash2 size={13} />{t("Удалить")}</Button>
+                            ) : entry.files.every((f) => f.url) ? (
+                              <Button size="sm" variant="primary" disabled={!!downloading} onClick={() => downloadCatalogModel(entry)}><Download size={13} />{active ? t("Скачивание…") : t("Скачать")}</Button>
+                            ) : (
+                              <Badge tone="amber">{t("Нет официального URL")}</Badge>
+                            )}
+                          </div>
+                          {active && downloadProgress && (
+                            <div className="mt-2">
+                              <Progress value={downloadProgress.percent} />
+                              <div className="mt-1 flex justify-between font-mono text-[10px] text-zinc-500">
+                                <span>{downloadProgress.file}</span>
+                                <span>{(downloadProgress.speedBps / 1048576).toFixed(2)} MB/s · {downloadProgress.percent.toFixed(0)}%</span>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                    {!modelCatalog.length && <div className="text-xs text-zinc-600">{t("Проверка каталога…")}</div>}
                   </div>
                 </Card>
               </div>
@@ -1561,7 +1714,7 @@ export default function App() {
                         </>
                       )}
                     </div>
-                    <div className="mt-3 break-all rounded-xl bg-black/40 p-3 font-mono text-[11px] text-zinc-500t(">Выход: {subOutputPath() || ")—"}</div>
+                    <div className="mt-3 break-all rounded-xl bg-black/40 p-3 font-mono text-[11px] text-zinc-500">{t("Выход:")} {subOutputPath() || "—"}</div>
                     <div className="mt-3 flex gap-2">
                       <Button size="sm" variant="primary" disabled={running} onClick={startSubtitle}><Captions size={13} />{t("Запустить")}</Button>
                       <Button size="sm" variant="danger" disabled={!running} onClick={cancelRender}><Square size={13} />{t("Стоп")}</Button>
@@ -1778,51 +1931,9 @@ export default function App() {
             )}
 
             {tab === 8 && (
-              <div className="mx-auto max-w-4xl space-y-5">
-                <SectionTitle title={t("О программе")} subtitle={t("Версия, стек, автор и лицензии")} />
-                <Card className="p-7">
-                  <div className="flex flex-col items-center gap-3 text-center">
-                    <img src={appLogo} alt="RTX Media Master" className="h-24 w-24 rounded-2xl object-cover shadow-[0_12px_50px_rgba(0,0,0,0.6)]" />
-                    <div className="text-xl font-semibold tracking-tight text-white">RTX Media Master — Novator Edition</div>
-                    <div className="font-mono text-xs text-emerald-400">v{appVersion}</div>
-                    <p className="max-w-2xl text-sm leading-relaxed text-zinc-400">
-                      {t("Локальная студия видео: интерполяция RIFE, сжатие, реставрация, субтитры и таймлайн. Все данные берутся из реальных процессов и файлов.")}
-                    </p>
-                  </div>
-                </Card>
-
-                <Card className="p-5">
-                  <SectionTitle title={t("Стек технологий")} subtitle={t("На чём собрано приложение")} />
-                  <div className="flex flex-wrap gap-2">
-                    {["Tauri 2", "Rust", "React", "TypeScript", "FFmpeg", "RIFE ncnn-vulkan", "Real-ESRGAN", "Whisper.cpp"].map((s) => (
-                      <Badge key={s} tone="emerald">{s}</Badge>
-                    ))}
-                  </div>
-                  <div className="mt-4 border-t border-white/[0.06] pt-4 text-xs text-zinc-400">
-                    {t("Автор")}: <span className="font-mono text-zinc-200">xzktotobro1-ui</span>
-                  </div>
-                  <div className="mt-3 flex flex-wrap gap-3 text-xs">
-                    <button type="button" className="text-cyan-400 hover:underline" onClick={() => void openUrl("https://github.com/xzktotobro1-ui/media-compilator-master")}>GitHub</button>
-                    <button type="button" className="text-cyan-400 hover:underline" onClick={() => void openUrl("https://github.com/xzktotobro1-ui/media-compilator-master/releases")}>{t("Релизы")}</button>
-                    <button type="button" className="text-cyan-400 hover:underline" onClick={() => void openUrl("https://github.com/xzktotobro1-ui/media-compilator-master/issues")}>Issues</button>
-                    <button type="button" className="text-cyan-400 hover:underline" onClick={() => void openUrl("https://github.com/xzktotobro1-ui/media-compilator-master/blob/main/CHANGELOG.md")}>CHANGELOG</button>
-                  </div>
-                </Card>
-
-                <Card className="p-5">
-                  <SectionTitle
-                    title="MIT License"
-                    subtitle="LICENSE"
-                    right={<Button size="sm" variant="ghost" onClick={() => void navigator.clipboard.writeText(licenseText)}><Copy size={13} />{t("Копировать")}</Button>}
-                  />
-                  <pre className="max-h-72 overflow-auto whitespace-pre-wrap rounded-xl bg-black/40 p-3 font-mono text-[10px] leading-relaxed text-zinc-400">{licenseText || t("Загрузка…")}</pre>
-                </Card>
-
-                <Card className="p-5">
-                  <SectionTitle title={t("Лицензии сторонних компонентов")} subtitle="NOTICE.md" />
-                  <pre className="max-h-72 overflow-auto whitespace-pre-wrap rounded-xl bg-black/40 p-3 font-mono text-[10px] leading-relaxed text-zinc-400">{noticeText || t("Загрузка…")}</pre>
-                </Card>
-              </div>
+              <Suspense fallback={<div className="text-sm text-zinc-500">{t("Загрузка…")}</div>}>
+                <LazyAbout appVersion={appVersion} licenseText={licenseText} noticeText={noticeText} />
+              </Suspense>
             )}
           </motion.div>
         </AnimatePresence>
@@ -1861,6 +1972,11 @@ export default function App() {
                     {targetBitrate && (
                       <div className="col-span-8 rounded-xl border border-emerald-400/20 bg-emerald-500/[0.06] px-3 py-2 text-[11px] text-emerald-200">
                         Расчёт: видео {targetBitrate.videoKbps} kbit/s · аудио {targetBitrate.audioKbps} kbit/s ·служебные {targetBitrate.overheadKbps} kbit/s · всего {targetBitrate.totalKbps} kbit/s
+                      </div>
+                    )}
+                    {targetResult && (
+                      <div className="col-span-8 rounded-xl border border-cyan-400/20 bg-cyan-500/[0.06] px-3 py-2 text-[11px] text-cyan-200">
+                        {t("Финальный размер")}: {(targetResult.finalSizeBytes / 1048576).toFixed(2)} MB / {(targetResult.targetSizeBytes / 1048576).toFixed(2)} MB · {t("Попыток")}: {targetResult.attempts} · {targetResult.finalBitrateKbps} kbps
                       </div>
                     )}
                   </div>
