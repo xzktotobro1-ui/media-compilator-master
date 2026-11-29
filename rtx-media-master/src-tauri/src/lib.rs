@@ -117,41 +117,6 @@ fn encoder_works(encoder: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// Для запрошенного кодека возвращает реальный энкодер, который будет передан в rtx_engine.
-/// Если av1 запрошен, а av1_nvenc не поддерживается GPU — возвращает libsvtav1.
-fn resolve_codec(codec: &str) -> String {
-    match codec {
-        "av1" => {
-            if encoder_works("av1_nvenc") {
-                "av1_nvenc".to_string()
-            } else if encoder_works("libsvtav1") {
-                "libsvtav1".to_string()
-            } else {
-                "av1".to_string() // честная отметка, движок сам решит
-            }
-        }
-        "hevc" => {
-            if encoder_works("hevc_nvenc") {
-                "hevc_nvenc".to_string()
-            } else if encoder_works("libx265") {
-                "libx265".to_string()
-            } else {
-                "hevc".to_string()
-            }
-        }
-        "h264" => {
-            if encoder_works("h264_nvenc") {
-                "h264_nvenc".to_string()
-            } else if encoder_works("libx264") {
-                "libx264".to_string()
-            } else {
-                "h264".to_string()
-            }
-        }
-        other => other.to_string(),
-    }
-}
-
 #[derive(Serialize, Clone)]
 pub struct GpuInfo {
     pub name: String,
@@ -303,23 +268,20 @@ fn start_video_server(path: String) -> Result<String, String> {
                     if f.seek(SeekFrom::Start(start)).is_err() {
                         continue;
                     }
-                    let mut body = Vec::with_capacity(len.min(64 * 1024 * 1024) as usize);
-                    let _ = BufReader::new(f.take(len)).read_to_end(&mut body);
                     let header = format!(
                         "HTTP/1.1 206 Partial Content\r\nContent-Type: video/mp4\r\nContent-Range: bytes {}-{}/{}\r\nContent-Length: {}\r\nAccept-Ranges: bytes\r\n\r\n",
-                        start, end, file_size, body.len()
+                        start, end, file_size, len
                     );
                     let _ = stream.write_all(header.as_bytes());
-                    let _ = stream.write_all(&body);
+                    let mut reader = f.take(len);
+                    let _ = std::io::copy(&mut reader, &mut stream);
                 } else {
-                    let mut body = Vec::new();
-                    let _ = f.read_to_end(&mut body);
                     let header = format!(
                         "HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nContent-Length: {}\r\nAccept-Ranges: bytes\r\n\r\n",
-                        body.len()
+                        file_size
                     );
                     let _ = stream.write_all(header.as_bytes());
-                    let _ = stream.write_all(&body);
+                    let _ = std::io::copy(&mut f, &mut stream);
                 }
             }
         }
@@ -550,11 +512,6 @@ async fn ffmpeg_codec_matrix() -> Result<Vec<CodecInfo>, String> {
     })
     .await
     .unwrap_or_else(|e| Err(e.to_string()))
-}
-
-#[tauri::command]
-async fn resolve_codec_cmd(codec: String) -> Result<String, String> {
-    Ok(resolve_codec(&codec))
 }
 
 #[derive(Serialize, Clone)]
@@ -884,7 +841,6 @@ pub fn run() {
             watch_folder,
             ffmpeg_encoders,
             ffmpeg_codec_matrix,
-            resolve_codec_cmd,
             check_components,
             system_info,
             run_engine,

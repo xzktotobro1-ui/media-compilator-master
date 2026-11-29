@@ -95,12 +95,10 @@ type Settings = {
   enhance: boolean;
   crf: number;
   targetSize: number;
-  bitDepth: "8" | "10";
   audio: string;
-  subtitles: string;
   scale: string;
-  encoder: string;
   afterComplete: string;
+  outputDir: string | null;
 };
 
 const DEFAULT_SETTINGS: Settings = {
@@ -111,12 +109,10 @@ const DEFAULT_SETTINGS: Settings = {
   enhance: false,
   crf: 25,
   targetSize: 25,
-  bitDepth: "10",
   audio: "copy",
-  subtitles: "keep",
   scale: "original",
-  encoder: "auto",
   afterComplete: "none",
+  outputDir: null,
 };
 
 const PRESETS: Preset[] = [
@@ -132,7 +128,7 @@ const PRESETS: Preset[] = [
     title: "Мастер-архив",
     subtitle: "AV1 / HEVC 10-bit, без видимой потери",
     icon: Layers,
-    apply: { mode: "compress", codec: "av1", profile: "quality", bitDepth: "10", crf: 24 },
+    apply: { mode: "compress", codec: "av1", profile: "quality", crf: 24 },
   },
   {
     id: "rife",
@@ -174,7 +170,7 @@ function parseProbe(data: any, path: string): QueueItem {
   const duration = Number(data?.format?.duration ?? video.duration ?? 0) || 0;
   const bitrate = Number(data?.format?.bit_rate ?? video.bit_rate ?? 0) / 1000 || 0;
   return {
-    id: `${Date.now()}-${Math.floor(performance.now())}`,
+    id: crypto.randomUUID(),
     path,
     name: path.split(/[\\/]/).pop() || path,
     duration,
@@ -405,6 +401,10 @@ export default function App() {
       if (item.trimIn > 0) args.push("--ss", String(item.trimIn));
       if (item.trimOut !== null && item.trimOut > item.trimIn) args.push("--to", String(item.trimOut));
     }
+    if (settings.outputDir) {
+      const outName = item.path.split(/[\\/]/).pop() || "out.mp4";
+      args.push("--output", `${settings.outputDir}\\${outName}`);
+    }
     return args;
   };
 
@@ -467,9 +467,8 @@ export default function App() {
   };
 
   const stepFrame = (delta: number) => {
-    const fps = queue[0]?.fps || 24;
     [videoARef.current, videoBRef.current].forEach((v) => {
-      if (v) v.currentTime = Math.max(0, Math.min(v.duration || 0, v.currentTime + delta / fps));
+      if (v) v.currentTime = Math.max(0, Math.min(v.duration || 0, v.currentTime + delta / 24));
     });
   };
 
@@ -488,7 +487,7 @@ export default function App() {
 
   const openOutput = async () => {
     try {
-      await openPath(watchDir || ".");
+      await openPath(settings.outputDir || watchDir || ".");
     } catch (e) {
       setError(String(e));
     }
@@ -577,7 +576,7 @@ export default function App() {
 
         <div className="flex shrink-0 items-center gap-3">
           <div
-            title={`${gpu?.name ?? "N/A"} · ${gpu?.temperature_c ?? "N/A"}°C · ${gpu?.utilization_gpu ?? "N/A"}% · ${gpu?.memory_used_mb ?? "N/A"}/${gpu?.memory_total_mb ?? "N/A"} MB`}
+            title={gpu ? `${gpu.name} · ${gpu.temperature_c ?? "N/A"}°C · ${gpu.utilization_gpu ?? "N/A"}% · ${gpu.memory_used_mb ?? "N/A"}/${gpu.memory_total_mb ?? "N/A"} MB` : "GPU недоступен"}
             className="hidden min-w-0 max-w-[190px] items-center gap-1.5 truncate rounded-xl border border-white/[0.06] bg-white/[0.03] px-2 py-1.5 xl:flex"
           >
             <Gauge size={13} className="shrink-0 text-emerald-400" />
@@ -645,7 +644,7 @@ export default function App() {
                       <div className="text-[11px] text-zinc-500">{queue.length} файлов · данные из ffprobe</div>
                     </div>
                     <div className="flex gap-2">
-                      <Button variant="outline" size="sm" onClick={() => { const d = window.prompt("Папка выходных файлов"); if (d) setWatchDir(d); }}><FolderOpen size={13} /> Выходная папка</Button>
+                      <Button variant="outline" size="sm" onClick={async () => { const d = await open({ directory: true }); if (d) set("outputDir", d); }}><FolderOpen size={13} /> Выходная папка</Button>
                       <Button variant="primary" size="sm" onClick={addFiles}><Plus size={14} /> Добавить видео</Button>
                     </div>
                   </div>
@@ -864,7 +863,7 @@ export default function App() {
                   </div>
                 </Card>
                 <Card className="p-4">
-                  <SectionTitle title="CLI-команда" subtitle="Формируется из реальных параметров очереди" />
+                  <SectionTitle title="CLI-команда" subtitle="Формируется из реальных параметров очереди · системные пути (ffmpeg, ffprobe, rife, модели) подставляются автоматически" />
                   <pre className="overflow-auto rounded-xl bg-black/40 p-3 font-mono text-[11px] text-emerald-300">{cliCommand}</pre>
                 </Card>
                 <Card className="p-4">
