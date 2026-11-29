@@ -74,16 +74,16 @@ type ColorInfo = { primaries: string; transfer: string; space: string; range: st
 type ModelInfo = { name: string; kind: string; path: string; size_mb: number; size_bytes: number };
 type DiagnosticEntry = { name: string; available: boolean; detail: string };
 type ExtendedDiagnostics = { components: DiagnosticEntry[]; filters: DiagnosticEntry[]; models: ModelInfo[] };
-type CatalogFile = { name: string; target: string; url: string | null; size_bytes: number; sha256: string };
+type CatalogFile = { name: string; target: string; url: string | null; sizeBytes: number; sha256: string };
 type ModelCatalogEntry = {
   id: string;
   name: string;
   kind: string;
   description: string;
-  size_bytes: number;
+  sizeBytes: number;
   sha256: string;
   url: string | null;
-  asset_format: string;
+  assetFormat: string;
   target: string;
   files: CatalogFile[];
   extraction: string;
@@ -616,7 +616,7 @@ export default function App() {
           }
           try {
             sendNotification({
-              title: "RTX Media Master — готово",
+              title: t("RTX Media Master — готово"),
               body: next ? `${t("Готово: ")}${finished?.name ?? t("файл")}` : t("Очередь обработана"),
             });
           } catch {
@@ -627,7 +627,7 @@ export default function App() {
           setError(`${t("Задача завершилась с кодом ")}${code}`);
           try {
             sendNotification({
-              title: "RTX Media Master — ошибка",
+              title: t("RTX Media Master — ошибка"),
               body: `${t("Код завершения: ")}${code}`,
             });
           } catch {
@@ -1203,6 +1203,23 @@ export default function App() {
   const cliCommand = useMemo(() => {
     const item = queue[0];
     if (!item) return "—";
+    if (settings.targetSizeMb && settings.targetSizeMb > 0 && toolPaths) {
+      const inDir = item.path.replace(/[\\/][^\\/]+$/, "");
+      const outDir = settings.outputDir ?? inDir;
+      const sameDir = outDir.replace(/[\\/]+$/, "") === inDir;
+      const base = item.path.split(/[\\/]/).pop() || "out.mp4";
+      const outName = sameDir ? base.replace(/(\.[^.]+)$/, "_master$1") : base;
+      const v = targetBitrate?.videoKbps ?? 0;
+      const a = targetBitrate?.audioKbps ?? (settings.audio === "opus" ? 128 : 192);
+      const af = settings.hdrToSdr ? ",tonemap=hable" : "";
+      return [
+        `"${toolPaths.ffmpeg}"`, "-y", `-i "${item.path}"`,
+        `-vf "fps=${Math.max(1, Math.round(item.fps))}${af}"`,
+        `-b:v ${v}k -maxrate ${v}k -bufsize ${v * 2}k`,
+        `-c:a ${settings.audio === "copy" ? "copy" : settings.audio} -b:a ${a}k`,
+        `"${outDir}\\${outName}"`,
+      ].join(" ");
+    }
     const args = buildArgs(item, undefined, true);
     args.push("--no-color-metadata");
     if (!toolPaths) return `rtx_engine ${args.join(" ")}`;
@@ -1214,7 +1231,7 @@ export default function App() {
       "--models-dir", `"${toolPaths.models}"`,
       ...args,
     ].join(" ");
-  }, [queue, settings, toolPaths]);
+  }, [queue, settings, toolPaths, targetBitrate]);
 
   const filteredLogs = logs.filter(
     (l) => (logFilter === "ALL" || l.level === logFilter) && l.text.toLowerCase().includes(search.toLowerCase()),
@@ -1444,7 +1461,7 @@ export default function App() {
                   <div className="mt-2 font-mono text-xs text-zinc-400">
                     {metrics ? <div className="flex flex-wrap gap-6"><span>SSIM: <span className="text-emerald-300">{metrics.ssim}</span></span><span>PSNR: <span className="text-cyan-300">{metrics.psnr}</span></span><span>VMAF: <span className="text-amber-300">{metrics.vmaf === null ? t("нет libvmaf") : metrics.vmaf.toFixed(3)}</span></span></div> : t("Нажмите «SSIM / PSNR» для реального расчета через ffmpeg")}
                   </div>
-                  {queue.length > 0 && <div className="mt-2 font-mono text-[11px] text-zinc-500">Вес original: {queue[0].sizeMb.toFixed(1)} MB · битрейт: {queue[0].bitrateKbps} kbps</div>}
+                  {queue.length > 0 && <div className="mt-2 font-mono text-[11px] text-zinc-500">{t("Вес original: ")}{queue[0].sizeMb.toFixed(1)} MB · {t("битрейт: ")}{queue[0].bitrateKbps} kbps</div>}
                 </Card>
               </div>
             )}
@@ -1495,7 +1512,7 @@ export default function App() {
                   <SectionTitle title={t("Паспорт системы")} subtitle="sysinfo · nvidia-smi · vulkaninfo" right={<Cpu size={16} className="text-emerald-400" />} />
                   <div className="space-y-2 text-xs">
                     {[
-                      [t("ОС"), system?.os], ["CPU", system?.cpu], ["RAM", system?.ram_gb ? `${system.ram_gb} GB` : undefined],
+                      [t("ОС"), system?.os], ["CPU", system?.cpu], ["RAM", system?.ram_gb || undefined],
                       [t("Видеокарта"), system?.gpu], [t("Драйвер"), system?.driver], ["Vulkan", system?.vulkan],
                     ].map(([k, v]) => (
                       <div key={String(k)} className="flex justify-between gap-4 border-b border-white/[0.04] pb-1.5">
@@ -1556,7 +1573,7 @@ export default function App() {
                               <div className="truncate text-xs text-zinc-100">{entry.name}</div>
                               <div className="truncate text-[10px] text-zinc-500">{entry.description}</div>
                             </div>
-                            <span className="tabular shrink-0 font-mono text-[10px] text-zinc-400">{(entry.size_bytes / 1048576).toFixed(1)} MB</span>
+                            <span className="tabular shrink-0 font-mono text-[10px] text-zinc-400">{(entry.sizeBytes / 1048576).toFixed(1)} MB</span>
                             {installed ? (
                               <Button size="sm" variant="ghost" onClick={() => deleteCatalogModel(entry)}><Trash2 size={13} />{t("Удалить")}</Button>
                             ) : entry.files.every((f) => f.url) ? (
@@ -1585,10 +1602,11 @@ export default function App() {
 
             {tab === 3 && (
               <div className="space-y-5">
-                <SectionTitle title={t("Пресеты и Автоматизация")} subtitle={t("Сохранение в AppData · экспорт/импорт JSON · наблюдение за папкой")} />
+                <SectionTitle title={t("Пресеты и Автоматизация")} subtitle={t("Сохранение в localStorage · экспорт/импорт JSON · наблюдение за папкой")} />
                 <Card className="p-5">
-                  <div className="flex flex-wrap gap-2">
-                    <Button variant="primary" size="sm" onClick={savePreset}><Plus size={13} />{t("Сохранить текущий")}</Button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Input placeholder={t("Имя пресета")} value={presetName} onChange={(e) => setPresetName(e.target.value)} className="w-56" />
+                    <Button variant="primary" size="sm" onClick={savePreset} disabled={!presetName.trim()}><Plus size={13} />{t("Сохранить текущий")}</Button>
                     <Button variant="outline" size="sm" onClick={exportPresets}><Download size={13} />{t("Экспорт JSON")}</Button>
                     <Button variant="outline" size="sm" onClick={importPresets}><Upload size={13} />{t("Импорт JSON")}</Button>
                   </div>
@@ -1649,7 +1667,7 @@ export default function App() {
                         <Field label={t("Модель Whisper")}>
                           <Select value={subModel} onChange={(e) => setSubModel(e.target.value)} className="w-full">
                             {models.filter((m) => m.kind === "Whisper").map((m) => (
-                              <option key={m.path} value={m.name}>{m.name} · {m.size_mb.toFixed(1)} МБ</option>
+                              <option key={m.path} value={m.name}>{m.name} · {m.size_mb.toFixed(1)} {t("МБ")}</option>
                             ))}
                           </Select>
                         </Field>
@@ -1796,7 +1814,7 @@ export default function App() {
                     </div>
                     <p className="mt-4 break-all font-mono text-[11px] text-zinc-500">{editOutputPath()}</p>
                     <Button className="mt-3 w-full" onClick={() => void startEdit()} disabled={!editInput || running}>
-                      {running ? <Pause size={14} /> : <Play size={14} />} Запустить
+                      {running ? <Pause size={14} /> : <Play size={14} />} {t("Запустить")}
                     </Button>
                     <p className="mt-2 text-[11px] text-zinc-600">{t("GIF строится через palettegen/paletteuse, WebP — через libwebp_anim. Stream copy применяется только если нет активных фильтров.")}</p>
                   </Card>
@@ -1875,7 +1893,7 @@ export default function App() {
                         <Field label={t("Модель")}>
                           <Select value={aiModel} onChange={(e) => setAiModel(e.target.value)} className="w-full">
                             {models.filter((m) => m.kind === (aiMode === "esrgan" ? "Real-ESRGAN" : "RIFE")).map((m) => (
-                              <option key={`${m.kind}/${m.name}`} value={m.name}>{m.name} · {m.size_mb.toFixed(1)} МБ</option>
+                              <option key={`${m.kind}/${m.name}`} value={m.name}>{m.name} · {m.size_mb.toFixed(1)} {t("МБ")}</option>
                             ))}
                           </Select>
                         </Field>
@@ -1921,7 +1939,7 @@ export default function App() {
                           <span className="truncate font-medium text-zinc-200">{m.name}</span>
                           <Badge tone={m.kind === "Real-ESRGAN" ? "cyan" : "emerald"}>{m.kind}</Badge>
                         </div>
-                        <div className="mt-1 break-all text-zinc-500">{m.size_mb.toFixed(1)} МБ · {m.path}</div>
+                        <div className="mt-1 break-all text-zinc-500">{m.size_mb.toFixed(1)} {t("МБ")} · {m.path}</div>
                       </div>
                     ))}
                     {!models.length && <div className="text-xs text-zinc-600">{t("модели не найдены")}</div>}
@@ -1971,7 +1989,7 @@ export default function App() {
                     </div>
                     {targetBitrate && (
                       <div className="col-span-8 rounded-xl border border-emerald-400/20 bg-emerald-500/[0.06] px-3 py-2 text-[11px] text-emerald-200">
-                        Расчёт: видео {targetBitrate.videoKbps} kbit/s · аудио {targetBitrate.audioKbps} kbit/s ·служебные {targetBitrate.overheadKbps} kbit/s · всего {targetBitrate.totalKbps} kbit/s
+                        {t("Расчёт: видео ")}{targetBitrate.videoKbps} kbit/s · {t("аудио")} {targetBitrate.audioKbps} kbit/s · {t("служебные")} {targetBitrate.overheadKbps} kbit/s · {t("всего")} {targetBitrate.totalKbps} kbit/s
                       </div>
                     )}
                     {targetResult && (

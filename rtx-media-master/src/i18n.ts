@@ -170,8 +170,8 @@ const en: Record<string, string> = {
   "Следующий файл": "Next file",
   "Сначала выберите видео": "Select a video first",
   "Сон": "Sleep",
-  "Сохранение в AppData · экспорт/импорт JSON · наблюдение за папкой":
-    "Saved in AppData · JSON import/export · folder watching",
+  "Сохранение в localStorage · экспорт/импорт JSON · наблюдение за папкой":
+    "Saved in localStorage · JSON import/export · folder watching",
   "Сохраненных пресетов нет": "No saved presets",
   "Сохранить": "Save",
   "Сохранить аудио": "Save audio",
@@ -271,6 +271,14 @@ const en: Record<string, string> = {
   "Финальный размер": "Final size",
   "Попыток": "attempts",
   "Прокси создаётся только для несовместимых форматов": "Proxy is created only for incompatible formats",
+
+  "Вес original: ": "Original size: ",
+  "битрейт: ": "bitrate: ",
+  "МБ": "MB",
+  "Расчёт: видео ": "Estimate: video ",
+  "аудио": "audio",
+  "служебные": "overhead",
+  "всего": "total",
 };
 
 export function t(ru: string): string {

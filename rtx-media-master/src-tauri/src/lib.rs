@@ -1689,7 +1689,7 @@ fn extract_frames(app: &AppHandle, input: &str, dir: &Path, format: &str, durati
     let _ = app.emit("engine-log", "Извлечение кадров через ffmpeg…");
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let mut cmd = hidden_command(tool_path("ffmpeg"));
-    cmd.args(["-y", "-v", "error", "-i", input, "-vsync", "0", "-start_number", "0"])
+    cmd.args(["-y", "-v", "error", "-i", input, "-fps_mode", "passthrough", "-start_number", "0"])
         .arg(dir.join(format!("%08d.{format}")));
     let code = run_ffmpeg_pass(app, &mut cmd, duration)?;
     if code != 0 {
@@ -1941,6 +1941,12 @@ async fn subtitle_video(app: AppHandle, args: SubtitleArgs) -> Result<(), String
         let srt = work.join("subtitles.srt");
         if !srt.is_file() {
             return Err("whisper-cli не создал SRT".to_string());
+        }
+        let srt_len = std::fs::metadata(&srt).map(|m| m.len()).unwrap_or(0);
+        if srt_len == 0 {
+            let _ = app.emit("engine-log", "whisper-cli не обнаружил речь — SRT будет пустым");
+        } else {
+            let _ = app.emit("engine-log", format!("SRT: {srt_len} байт"));
         }
         if args.mode == "srt" {
             std::fs::copy(&srt, &args.output).map_err(|e| format!("не удалось сохранить SRT: {e}"))?;
