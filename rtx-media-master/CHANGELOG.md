@@ -1,0 +1,24 @@
+# RTX Media Master — Changelog
+
+## v4.2.6 — Novator Edition (2025-12-01)
+
+### Fixed
+- **NSIS Resource Directory Initialization** — `TAURI_RESOURCE_DIR` is now initialized once globally in Tauri's `.setup()` hook at application startup, instead of relying on lazy per-command `init_tauri_resource_dir()` calls. All 21+ command handlers now reliably resolve `resources/bin/` and `resources/engine/` on clean NSIS installations.
+- **Real-ESRGAN Model Directory Structure & Invocation** — Added `find_realesrgan_model_dir()` to locate model subdirectories containing `.bin`/`.param` pairs. The `-m` flag now points directly to the model's exact directory, eliminating `unknown model dir type` errors from `realesrgan-ncnn-vulkan.exe`.
+- **FFmpeg `subtitles` Filter Path Escaping on Windows** — Added `escape_subtitles_path()` helper that wraps Windows paths in single quotes and properly escapes colons, backslashes, and single quotes for the `subtitles` filter (hardsub branch).
+- **GIF Export Muxer & Output Path** — Added strict validation in `process_edit` ensuring GIF output paths are valid files ending with `.gif` (not directories or image sequence patterns). Explicit `-f gif` flag passed to FFmpeg before output path to prevent `image2` sequence muxer errors.
+
+### Changed
+- Removed all `init_tauri_resource_dir(&app)` calls from 8 command handlers (now handled in setup hook).
+- Updated user-agent string for model downloads to `RTX-Media-Master/4.2.6`.
+- Updated product name to "RTX Media Master v4.2.6 — Novator Edition" in `tauri.conf.json` and `Cargo.toml`.
+
+### Technical Details
+- `TAURI_RESOURCE_DIR` changed from `OnceLock` to `Mutex<Option<PathBuf>>` for thread-safe initialization at startup.
+- Real-ESRGAN model scanning now prefers subdirectory structure (`Models/<model-id>/<model-id>.bin/.param`) over loose files in root.
+- GIF export uses `-f gif` explicitly and validates output extension.
+
+---
+
+## v4.2.5 — Novator Edition
+*Previous release*

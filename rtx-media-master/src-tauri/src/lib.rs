@@ -9,7 +9,7 @@ use std::net::TcpListener;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use sysinfo::System;
@@ -29,6 +29,19 @@ fn hidden_command<S: AsRef<OsStr>>(program: S) -> Command {
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
     cmd
+}
+
+/// Escape Windows path for FFmpeg `subtitles` filter:
+/// - Replace backslashes with forward slashes
+/// - Escape colons with backslash
+/// - Escape single quotes with backslash
+/// - Wrap entire path in single quotes
+fn escape_subtitles_path(path: &Path) -> String {
+    let s = path.to_string_lossy()
+        .replace('\\', "/")
+        .replace(':', "\\:")
+        .replace('\'', "\\'");
+    format!("'{}'", s)
 }
 
 /// MIME-тип по расширению — браузерный <video> не умеет играть всё подряд.
@@ -59,20 +72,15 @@ fn app_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
-// Global cache for Tauri resource directory (initialized from first command handler).
-static TAURI_RESOURCE_DIR: OnceLock<PathBuf> = OnceLock::new();
+/// Tauri resource directory (resources/), initialized once at startup in the setup hook.
+static TAURI_RESOURCE_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
 
-/// Initialize the global Tauri resource directory from an AppHandle.
-/// Call this from any command handler that has access to AppHandle.
-fn init_tauri_resource_dir(app: &AppHandle) {
-    if let Ok(dir) = app.path().resolve("", BaseDirectory::Resource) {
-        let _ = TAURI_RESOURCE_DIR.set(dir);
-    }
+fn set_tauri_resource_dir(dir: PathBuf) {
+    *TAURI_RESOURCE_DIR.lock().unwrap() = Some(dir);
 }
 
-/// Get the cached Tauri resource directory.
 fn tauri_resource_dir() -> Option<PathBuf> {
-    TAURI_RESOURCE_DIR.get().cloned()
+    TAURI_RESOURCE_DIR.lock().unwrap().clone()
 }
 
 fn first_existing(candidates: &[PathBuf]) -> Option<PathBuf> {
@@ -803,7 +811,6 @@ fn emit_child_stream<R: Read + Send + 'static>(stream: R, app: AppHandle) {
 
 #[tauri::command]
 async fn run_engine(app: AppHandle, args: Vec<String>) -> Result<u32, String> {
-    init_tauri_resource_dir(&app);
     if BUSY.swap(true, Ordering::SeqCst) {
         return Err("уже выполняется задача".to_string());
     }
@@ -1276,7 +1283,6 @@ pub struct TargetEncodeResult {
 
 #[tauri::command]
 async fn encode_target_size(app: AppHandle, args: TargetEncodeArgs) -> Result<TargetEncodeResult, String> {
-    init_tauri_resource_dir(&app);
     if BUSY.swap(true, Ordering::SeqCst) {
         return Err("уже выполняется кодирование".into());
     }
@@ -1928,9 +1934,31 @@ pub struct UpscaleArgs {
     pub format: String,
 }
 
+/// Find the Real-ESRGAN model directory for a given model name.
+/// Returns the directory containing the .bin and .param files.
+fn find_realesrgan_model_dir(model_name: &str) -> Option<PathBuf> {
+    for dir in model_dirs() {
+        // Check if model exists as a subdirectory (preferred structure)
+        let model_dir = dir.join(model_name);
+        if model_dir.is_dir() {
+            let param_file = model_dir.join(format!("{model_name}.param"));
+            let bin_file = model_dir.join(format!("{model_name}.bin"));
+            if param_file.is_file() && bin_file.is_file() {
+                return Some(model_dir);
+            }
+        }
+        // Check for loose .param/.bin files in the model directory root
+        let param_file = dir.join(format!("{model_name}.param"));
+        let bin_file = dir.join(format!("{model_name}.bin"));
+        if param_file.is_file() && bin_file.is_file() {
+            return Some(dir);
+        }
+    }
+    None
+}
+
 #[tauri::command]
 async fn upscale_video(app: AppHandle, args: UpscaleArgs) -> Result<(), String> {
-    init_tauri_resource_dir(&app);
     if BUSY.swap(true, Ordering::SeqCst) {
         return Err("уже идёт другая задача".to_string());
     }
@@ -1938,9 +1966,8 @@ async fn upscale_video(app: AppHandle, args: UpscaleArgs) -> Result<(), String> 
         if !realesrgan_path().exists() {
             return Err("realesrgan-ncnn-vulkan.exe не найден".to_string());
         }
-        if !scan_models().iter().any(|m| m.kind == "Real-ESRGAN" && m.name == args.model) {
-            return Err(format!("модель {} не найдена", args.model));
-        }
+        let model_dir = find_realesrgan_model_dir(&args.model)
+            .ok_or_else(|| format!("модель {} не найдена", args.model))?;
         let (duration, fps, _w, _h) = probe_video_info(&args.input)?;
         if fps <= 0.0 {
             return Err("не удалось определить FPS исходника".to_string());
@@ -1960,7 +1987,7 @@ async fn upscale_video(app: AppHandle, args: UpscaleArgs) -> Result<(), String> 
             "-n", &args.model,
             "-s", &args.scale.to_string(),
             "-t", &args.tile.to_string(),
-            "-m", &tool_models_dir().to_string_lossy(),
+            "-m", &model_dir.to_string_lossy(),
             "-f", &args.format,
             "-v",
         ]);
@@ -1997,7 +2024,6 @@ pub struct RifeArgs {
 
 #[tauri::command]
 async fn rife_interpolate(app: AppHandle, args: RifeArgs) -> Result<(), String> {
-    init_tauri_resource_dir(&app);
     if BUSY.swap(true, Ordering::SeqCst) {
         return Err("уже идёт другая задача".to_string());
     }
@@ -2082,7 +2108,6 @@ pub struct SubtitleArgs {
 
 #[tauri::command]
 async fn subtitle_video(app: AppHandle, args: SubtitleArgs) -> Result<(), String> {
-    init_tauri_resource_dir(&app);
     if BUSY.swap(true, Ordering::SeqCst) {
         return Err("уже идёт другая задача".to_string());
     }
@@ -2191,7 +2216,7 @@ async fn subtitle_video(app: AppHandle, args: SubtitleArgs) -> Result<(), String
         let mut mux = hidden_command(tool_path("ffmpeg"));
         mux.args(["-y", "-v", "error", "-i", &args.input, "-i", &srt.to_string_lossy()]);
         if args.mode == "hard" {
-            let escaped = srt.to_string_lossy().replace('\\', "/").replace(':', "\\:");
+            let escaped = escape_subtitles_path(&srt);
             let vf = format!(
                 "subtitles={}:force_style='Fontsize={},PrimaryColour={}'",
                 escaped, args.font_size, args.font_color
@@ -2336,7 +2361,6 @@ fn edit_filter_chain(args: &EditArgs) -> (Vec<String>, bool) {
 
 #[tauri::command]
 async fn process_edit(app: AppHandle, args: EditArgs) -> Result<(), String> {
-    init_tauri_resource_dir(&app);
     if BUSY.swap(true, Ordering::SeqCst) {
         return Err("уже выполняется другая задача".into());
     }
@@ -2369,11 +2393,19 @@ async fn process_edit(app: AppHandle, args: EditArgs) -> Result<(), String> {
         }
 
         if gif {
+            // Validate GIF output path: must be a file ending with .gif
+            let output_path = Path::new(&args.output);
+            if output_path.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()) != Some("gif".to_string()) {
+                return Err("GIF output path must end with .gif".to_string());
+            }
+            if output_path.file_name().is_none() {
+                return Err("GIF output path must be a file, not a directory".to_string());
+            }
             let base = if filter_text.is_empty() { format!("fps={fps}") } else { filter_text.clone() };
             let complex = format!(
                 "[0:v]{base},split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=5[v]"
             );
-            cmd.args(["-filter_complex", &complex, "-map", "[v]", "-loop", "0", "-an", &args.output]);
+            cmd.args(["-filter_complex", &complex, "-map", "[v]", "-loop", "0", "-an", "-f", "gif", &args.output]);
         } else {
             if !filter_text.is_empty() {
                 cmd.args(["-vf", &filter_text]);
@@ -2591,7 +2623,6 @@ fn installed_model_ids() -> Result<Vec<String>, String> {
 
 #[tauri::command]
 async fn download_model(app: AppHandle, id: String) -> Result<(), String> {
-    init_tauri_resource_dir(&app);
     if MODEL_BUSY.swap(true, Ordering::SeqCst) {
         return Err("уже идёт загрузка модели".into());
     }
@@ -2601,7 +2632,7 @@ async fn download_model(app: AppHandle, id: String) -> Result<(), String> {
             .find(|e| e.id == id)
             .ok_or("модель не найдена в каталоге")?;
         let client = reqwest::Client::builder()
-            .user_agent("RTX-Media-Master/4.2.4")
+            .user_agent("RTX-Media-Master/4.2.6")
             .build()
             .map_err(|e| e.to_string())?;
         for file in &entry.files {
@@ -2715,7 +2746,6 @@ fn probe_video_codec(path: &str) -> Option<String> {
 
 #[tauri::command]
 async fn prepare_compare_proxy(app: AppHandle, path: String) -> Result<String, String> {
-    init_tauri_resource_dir(&app);
     let codec = probe_video_codec(&path).unwrap_or_default();
     let ext = Path::new(&path).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     if (ext == "mp4" || ext == "m4v") && codec == "h264" {
@@ -2757,6 +2787,15 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_notification::init())
+        .setup(|app| {
+            // Initialize TAURI_RESOURCE_DIR once at application startup.
+            // This ensures resources/bin/ and resources/engine/ are resolvable
+            // for all command handlers without lazy per-command initialization.
+            if let Ok(dir) = app.path().resolve("", BaseDirectory::Resource) {
+                set_tauri_resource_dir(dir);
+            }
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             get_gpu_info,
             probe_media,
