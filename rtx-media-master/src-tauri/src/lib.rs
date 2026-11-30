@@ -9,11 +9,11 @@ use std::net::TcpListener;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use sysinfo::System;
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager, path::BaseDirectory};
 use tokio::task;
 use futures_util::StreamExt;
 use sha2::{Digest, Sha256};
@@ -51,12 +51,28 @@ fn mime_for_path(path: &Path) -> &'static str {
     }
 }
 
-/// Каталог исполняемого файла — единственный источник путей к sidecar-бинарникам.
+/// Каталог исполняемого файла — основной источник путей к sidecar-бинарникам.
 fn app_dir() -> PathBuf {
     std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(Path::to_path_buf))
         .unwrap_or_else(|| PathBuf::from("."))
+}
+
+// Global cache for Tauri resource directory (initialized from first command handler).
+static TAURI_RESOURCE_DIR: OnceLock<PathBuf> = OnceLock::new();
+
+/// Initialize the global Tauri resource directory from an AppHandle.
+/// Call this from any command handler that has access to AppHandle.
+fn init_tauri_resource_dir(app: &AppHandle) {
+    if let Ok(dir) = app.path().resolve("", BaseDirectory::Resource) {
+        let _ = TAURI_RESOURCE_DIR.set(dir);
+    }
+}
+
+/// Get the cached Tauri resource directory.
+fn tauri_resource_dir() -> Option<PathBuf> {
+    TAURI_RESOURCE_DIR.get().cloned()
 }
 
 fn first_existing(candidates: &[PathBuf]) -> Option<PathBuf> {
@@ -65,31 +81,46 @@ fn first_existing(candidates: &[PathBuf]) -> Option<PathBuf> {
 
 fn tool_path(name: &str) -> PathBuf {
     let root = app_dir();
-    first_existing(&[
+    let mut candidates = vec![
         root.join("bin").join(format!("{name}.exe")),
         root.join(format!("{name}.exe")),
         root.join(format!("{name}-x86_64-pc-windows-msvc.exe")),
-    ])
-    .unwrap_or_else(|| PathBuf::from(format!("{name}.exe")))
+    ];
+    if let Some(td) = tauri_resource_dir() {
+        candidates.push(td.join("bin").join(format!("{name}.exe")));
+        candidates.push(td.join(format!("{name}.exe")));
+    }
+    first_existing(&candidates)
+        .unwrap_or_else(|| PathBuf::from(format!("{name}.exe")))
 }
 
 fn engine_path() -> PathBuf {
     let root = app_dir();
-    first_existing(&[
+    let mut candidates = vec![
         root.join("engine").join("rtx_engine.exe"),
         root.join("rtx_engine-x86_64-pc-windows-msvc.exe"),
         root.join("rtx_engine.exe"),
-    ])
-    .unwrap_or_else(|| root.join("engine").join("rtx_engine.exe"))
+    ];
+    if let Some(td) = tauri_resource_dir() {
+        candidates.push(td.join("engine").join("rtx_engine.exe"));
+        candidates.push(td.join("rtx_engine.exe"));
+    }
+    first_existing(&candidates)
+        .unwrap_or_else(|| root.join("engine").join("rtx_engine.exe"))
 }
 
 fn bin_dir() -> PathBuf {
     let dir = app_dir().join("bin");
     if dir.exists() {
-        dir
-    } else {
-        app_dir()
+        return dir;
     }
+    if let Some(td) = tauri_resource_dir() {
+        let td_bin = td.join("bin");
+        if td_bin.exists() {
+            return td_bin;
+        }
+    }
+    app_dir()
 }
 
 fn nvidia_smi_path() -> PathBuf {
@@ -772,6 +803,7 @@ fn emit_child_stream<R: Read + Send + 'static>(stream: R, app: AppHandle) {
 
 #[tauri::command]
 async fn run_engine(app: AppHandle, args: Vec<String>) -> Result<u32, String> {
+    init_tauri_resource_dir(&app);
     if BUSY.swap(true, Ordering::SeqCst) {
         return Err("уже выполняется задача".to_string());
     }
@@ -1244,6 +1276,7 @@ pub struct TargetEncodeResult {
 
 #[tauri::command]
 async fn encode_target_size(app: AppHandle, args: TargetEncodeArgs) -> Result<TargetEncodeResult, String> {
+    init_tauri_resource_dir(&app);
     if BUSY.swap(true, Ordering::SeqCst) {
         return Err("уже выполняется кодирование".into());
     }
@@ -1446,12 +1479,15 @@ fn models_dir() -> PathBuf {
 fn model_dirs() -> Vec<PathBuf> {
     let mut dirs = vec![models_dir()];
     let cwd = std::env::current_dir().unwrap_or_default();
-    let candidates = [
+    let mut candidates = vec![
         app_dir().join("models"),
         cwd.join("models"),
         cwd.join("src-tauri").join("target").join("release").join("models"),
         cwd.join("src-tauri").join("binaries").join("models"),
     ];
+    if let Some(td) = tauri_resource_dir() {
+        candidates.push(td.join("models"));
+    }
     for dir in candidates {
         if dir.is_dir() && !dirs.contains(&dir) {
             dirs.push(dir);
@@ -1894,6 +1930,7 @@ pub struct UpscaleArgs {
 
 #[tauri::command]
 async fn upscale_video(app: AppHandle, args: UpscaleArgs) -> Result<(), String> {
+    init_tauri_resource_dir(&app);
     if BUSY.swap(true, Ordering::SeqCst) {
         return Err("уже идёт другая задача".to_string());
     }
@@ -1960,6 +1997,7 @@ pub struct RifeArgs {
 
 #[tauri::command]
 async fn rife_interpolate(app: AppHandle, args: RifeArgs) -> Result<(), String> {
+    init_tauri_resource_dir(&app);
     if BUSY.swap(true, Ordering::SeqCst) {
         return Err("уже идёт другая задача".to_string());
     }
@@ -2044,6 +2082,7 @@ pub struct SubtitleArgs {
 
 #[tauri::command]
 async fn subtitle_video(app: AppHandle, args: SubtitleArgs) -> Result<(), String> {
+    init_tauri_resource_dir(&app);
     if BUSY.swap(true, Ordering::SeqCst) {
         return Err("уже идёт другая задача".to_string());
     }
@@ -2297,6 +2336,7 @@ fn edit_filter_chain(args: &EditArgs) -> (Vec<String>, bool) {
 
 #[tauri::command]
 async fn process_edit(app: AppHandle, args: EditArgs) -> Result<(), String> {
+    init_tauri_resource_dir(&app);
     if BUSY.swap(true, Ordering::SeqCst) {
         return Err("уже выполняется другая задача".into());
     }
@@ -2551,6 +2591,7 @@ fn installed_model_ids() -> Result<Vec<String>, String> {
 
 #[tauri::command]
 async fn download_model(app: AppHandle, id: String) -> Result<(), String> {
+    init_tauri_resource_dir(&app);
     if MODEL_BUSY.swap(true, Ordering::SeqCst) {
         return Err("уже идёт загрузка модели".into());
     }
@@ -2674,6 +2715,7 @@ fn probe_video_codec(path: &str) -> Option<String> {
 
 #[tauri::command]
 async fn prepare_compare_proxy(app: AppHandle, path: String) -> Result<String, String> {
+    init_tauri_resource_dir(&app);
     let codec = probe_video_codec(&path).unwrap_or_default();
     let ext = Path::new(&path).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     if (ext == "mp4" || ext == "m4v") && codec == "h264" {

@@ -1,6 +1,6 @@
 [package]
 name = "rtx-media-master"
-version = "4.2.5"
+version = "4.2.6"
 description = "RTX Media Master v4.2.5 — Novator Edition: offline video transcoding studio"
 authors = ["xzkto"]
 edition = "2024"

@@ -10,6 +10,11 @@ All notable changes are documented here. Versions follow [Semantic Versioning](h
 
 ## English
 
+### 4.2.6 — Novator Edition (resource bundling fix & E2E verified)
+
+**Fixed**
+- **Installed app missing binaries.** The NSIS bundle resources (`bin/ffmpeg.exe`, `bin/ffprobe.exe`, `bin/rife-ncnn-vulkan.exe`, `bin/realesrgan-ncnn-vulkan.exe`, `bin/whisper-cli.exe`, `engine/rtx_engine.exe`) were not found at runtime because `tool_path`/`engine_path`/`bin_dir` only searched next to the executable. Added fallback to Tauri's resource directory (`tauri::api::path::resource_dir()`) so the per-machine install under `Program Files` works correctly. Verified by clean install and E2E test suite (scenarios 1–7).
+
 ### 4.2.5 — Novator Edition (4K interpolation clamp)
 
 **Fixed**
@@ -97,6 +102,11 @@ All notable changes are documented here. Versions follow [Semantic Versioning](h
 <a id="русский"></a>
 
 ## Русский
+
+### 4.2.6 — Novator Edition (исправлена упаковка ресурсов и E2E верификация)
+
+**Исправлено**
+- **Установленное приложение не находит бинарники.** Ресурсы NSIS-бандла (`bin/ffmpeg.exe`, `bin/ffprobe.exe`, `bin/rife-ncnn-vulkan.exe`, `bin/realesrgan-ncnn-vulkan.exe`, `bin/whisper-cli.exe`, `engine/rtx_engine.exe`) не находились в runtime, потому что `tool_path`/`engine_path`/`bin_dir` искали их только рядом с исполняемым файлом. Добавлен фоллбэк в директорию ресурсов Tauri (`tauri::api::path::resource_dir()`), чтобы per-machine установка в `Program Files` работала корректно. Проверено чистой установкой и E2E-тестами (сценарии 1–7).
 
 ### 4.2.5 — Novator Edition (безопасная интерполяция 4K)
 
