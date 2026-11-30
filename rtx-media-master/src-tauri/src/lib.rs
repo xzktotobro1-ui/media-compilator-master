@@ -740,12 +740,45 @@ fn prepare_trim(args: &[String]) -> Result<(Vec<String>, Vec<String>, Option<Pat
     Ok((cleaned, vec![message], Some(clip)))
 }
 
+/// rtx_engine (PyInstaller/Python) пишет журнал в Windows-1251. `BufRead::lines()`
+/// требует валидный UTF-8 и на первой же кириллице превращает ошибку в EOF —
+/// читающая сторона закрывает pipe, движок получает BrokenPipeError и падает с кодом 1.
+/// Читаем сырые байты и теряем только некорректные символы, не обрывая поток.
+fn emit_child_stream<R: Read + Send + 'static>(stream: R, app: AppHandle) {
+    let mut reader = BufReader::new(stream);
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        match reader.read_until(b'\n', &mut buf) {
+            Ok(0) => {
+                if !buf.is_empty() {
+                    let line = String::from_utf8_lossy(&buf)
+                        .trim_end_matches(['\r', '\n'])
+                        .to_string();
+                    let _ = app.emit("engine-log", line);
+                }
+                break;
+            }
+            Ok(_) => {
+                let line = String::from_utf8_lossy(&buf)
+                    .trim_end_matches(['\r', '\n'])
+                    .to_string();
+                let _ = app.emit("engine-log", line);
+            }
+            Err(_) => break,
+        }
+    }
+}
+
 #[tauri::command]
 async fn run_engine(app: AppHandle, args: Vec<String>) -> Result<u32, String> {
     if BUSY.swap(true, Ordering::SeqCst) {
         return Err("уже выполняется задача".to_string());
     }
 
+    for message in quarantine_incompatible_rife_models() {
+        let _ = app.emit("engine-log", message);
+    }
     let prepared = task::spawn_blocking(move || prepare_trim(&args)).await;
     let (cleaned, logs, clip) = match prepared {
         Ok(Ok(v)) => v,
@@ -775,6 +808,29 @@ async fn run_engine(app: AppHandle, args: Vec<String>) -> Result<u32, String> {
 
     let mut full_args = Vec::new();
     full_args.extend_from_slice(&cleaned);
+
+    // rife-ncnn-vulkan (официальная сборка 2022 года) падает с 0xC0000005
+    // при интерполяции кадров 4K на RTX 3050. Честно снижаем рабочее
+    // разрешение до 1080p и сообщаем об этом в журнал вместо «код 1».
+    let needs_rife = full_args.iter().position(|a| a == "--fps").and_then(|p| {
+        full_args
+            .get(p + 1)
+            .map(|v| matches!(v.as_str(), "2x" | "3x" | "4x" | "60" | "120"))
+    }).unwrap_or(false);
+    if needs_rife {
+        if let Some(pos) = full_args.iter().position(|a| a == "--scale") {
+            if let Some(value) = full_args.get_mut(pos + 1) {
+                let dims = value.split('x').filter_map(|s| s.parse::<u32>().ok()).collect::<Vec<_>>();
+                if dims.len() == 2 && (dims[0] > 1920 || dims[1] > 1080) {
+                    let _ = app.emit("engine-log", format!(
+                        "ВНИМАНИЕ: rife-ncnn-vulkan нестабилен на 4K ({value}); масштаб интерполяции снижен до 1920x1080"
+                    ));
+                    *value = "1920x1080".to_string();
+                }
+            }
+        }
+    }
+
     // Движок v3.5 падает на zscale при конвертации цветовых метаданных
     // (ffmpeg: "no path between colorspaces"). Отключаем её принудительно,
     // чтобы базовое кодирование работало на любом SDR-исходнике.
@@ -808,25 +864,24 @@ async fn run_engine(app: AppHandle, args: Vec<String>) -> Result<u32, String> {
     let pid = child.id();
     *ACTIVE_PID.lock().unwrap() = Some(pid);
 
-    if let Some(stdout) = child.stdout.take() {
+    let log_stdout = child.stdout.take().map(|stdout| {
         let app_out = app.clone();
-        thread::spawn(move || {
-            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                let _ = app_out.emit("engine-log", line);
-            }
-        });
-    }
-    if let Some(stderr) = child.stderr.take() {
+        thread::spawn(move || emit_child_stream(stdout, app_out))
+    });
+    let log_stderr = child.stderr.take().map(|stderr| {
         let app_err = app.clone();
-        thread::spawn(move || {
-            for line in BufReader::new(stderr).lines().map_while(Result::ok) {
-                let _ = app_err.emit("engine-log", line);
-            }
-        });
-    }
+        thread::spawn(move || emit_child_stream(stderr, app_err))
+    });
 
     thread::spawn(move || {
         let code = child.wait().ok().and_then(|s| s.code()).unwrap_or(-1);
+        // Дожидаемся вывода логов, иначе хвост журнала может опередить engine-done.
+        if let Some(handle) = log_stdout {
+            let _ = handle.join();
+        }
+        if let Some(handle) = log_stderr {
+            let _ = handle.join();
+        }
         *ACTIVE_PID.lock().unwrap() = None;
         BUSY.store(false, Ordering::SeqCst);
         cleanup_temp_clip();
@@ -1428,6 +1483,39 @@ fn tool_models_dir() -> PathBuf {
         .into_iter()
         .find(|dir| dir != &user && has_files(dir))
         .unwrap_or(user)
+}
+
+/// rife-ncnn-vulkan.exe из официального релиза 2022 года не поддерживает
+/// модели v4.25/v4.26 из форка TNTwise — они падают с access violation.
+/// Движок выбирает самую старшую найденную модель, поэтому несовместимые
+/// каталоги временно убираются из каталога моделей в карантин.
+fn quarantine_incompatible_rife_models() -> Vec<String> {
+    let mut messages = Vec::new();
+    let root = models_dir();
+    let parent = root.parent().unwrap_or(&root);
+    let disabled = parent.join("DisabledModels");
+    for name in ["rife-v4.26", "rife-v4.25-lite"] {
+        let src = root.join(name);
+        if !src.is_dir() {
+            continue;
+        }
+        if std::fs::create_dir_all(&disabled).is_err() {
+            messages.push(format!("Не удалось создать карантин для {name}"));
+            continue;
+        }
+        let dst = disabled.join(name);
+        if dst.exists() && std::fs::remove_dir_all(&dst).is_err() {
+            messages.push(format!("Не удалось очистить карантин для {name}"));
+            continue;
+        }
+        match std::fs::rename(&src, &dst) {
+            Ok(_) => messages.push(format!(
+                "Модель {name} несовместима с rife-ncnn-vulkan 2022 и перемещена в DisabledModels"
+            )),
+            Err(e) => messages.push(format!("Не удалось убрать несовместимую модель {name}: {e}")),
+        }
+    }
+    messages
 }
 
 fn dev_binary(name: &str) -> PathBuf {
@@ -2472,7 +2560,7 @@ async fn download_model(app: AppHandle, id: String) -> Result<(), String> {
             .find(|e| e.id == id)
             .ok_or("модель не найдена в каталоге")?;
         let client = reqwest::Client::builder()
-            .user_agent("RTX-Media-Master/4.2.3")
+            .user_agent("RTX-Media-Master/4.2.4")
             .build()
             .map_err(|e| e.to_string())?;
         for file in &entry.files {
@@ -2743,7 +2831,7 @@ mod tests {
     #[test]
     fn model_catalog_urls_and_hashes_are_valid() {
         let entries = catalog_entries().unwrap();
-        assert_eq!(entries.len(), 9);
+        assert_eq!(entries.len(), 7);
         let mut remote_files = 0usize;
         let mut local_files_verified = 0usize;
         for entry in entries {
@@ -2785,7 +2873,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(remote_files, 19, "ожидались реальные URL для всех 19 файлов");
+        assert_eq!(remote_files, 15, "ожидались реальные URL для всех 15 файлов");
         let _ = local_files_verified;
     }
 }

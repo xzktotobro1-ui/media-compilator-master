@@ -361,7 +361,7 @@ export default function App() {
   const [editFps, setEditFps] = useState(15);
   const [editAudio, setEditAudio] = useState(true);
   const [extended, setExtended] = useState<ExtendedDiagnostics | null>(null);
-  const [appVersion, setAppVersion] = useState("4.2.3");
+  const [appVersion, setAppVersion] = useState("4.2.5");
   const [licenseText, setLicenseText] = useState("");
   const [noticeText, setNoticeText] = useState("");
   const [targetResult, setTargetResult] = useState<TargetEncodeResult | null>(null);

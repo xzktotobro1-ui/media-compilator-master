@@ -10,6 +10,19 @@ All notable changes are documented here. Versions follow [Semantic Versioning](h
 
 ## English
 
+### 4.2.5 — Novator Edition (4K interpolation clamp)
+
+**Fixed**
+
+- **4K interpolation crash.** The official 2022 `rife-ncnn-vulkan` crashes with `0xC0000005` when interpolating 3840x2160 frames on mid-range GPUs such as RTX 3050. When a scale above 1920x1080 is combined with RIFE (`2x`/`3x`/`4x`/`60`/`120`), the app now honestly lowers the RIFE working resolution to 1080p and writes a warning to the engine log instead of failing with exit code 1/2.
+
+### 4.2.4 — Novator Edition (RIFE compatibility fix)
+
+**Fixed**
+
+- **5-second test and any RIFE encode.** The bundled `rife-ncnn-vulkan` is the official 2022 build and cannot run RIFE v4.26 / v4.25-lite models from the TNTwise fork — they crash with `0xC0000005`. The engine always picked the highest-numbered model it found, so a downloaded v4.26 broke every interpolation job. Those two entries are removed from the catalog, and any previously downloaded copies are moved to `%LOCALAPPDATA%\RTX Media Master\DisabledModels` before an encode. Verified RIFE v4.6 and RIFE Anime remain available and work.
+- **Catalog test.** The expected number of verified files is now 15 (7 models) instead of 19.
+
 ### 4.2.3 — Novator Edition (writable model storage)
 
 **Fixed**
@@ -21,8 +34,8 @@ All notable changes are documented here. Versions follow [Semantic Versioning](h
 
 **Added**
 
-- **Complete model manager.** Real-ESRGAN `x4plus` and `animevideov3-x4` `.bin`/`.param` files are published as verified assets in the project's technical `models-assets` GitHub release. Every catalog entry now has a real HTTPS URL, so all 9 models (19 files) download in one click from Diagnostics → Model manager.
-- **Catalog validation.** Rust tests check all 19 file URLs, byte sizes and SHA-256 hashes; when local copies exist, their real bytes are hashed and compared too.
+- **Complete model manager.** Real-ESRGAN `x4plus` and `animevideov3-x4` `.bin`/`.param` files are published as verified assets in the project's technical `models-assets` GitHub release. Every catalog entry now has a real HTTPS URL, so all 7 models (15 files) download in one click from Diagnostics → Model manager.
+- **Catalog validation.** Rust tests check all 15 file URLs, byte sizes and SHA-256 hashes; when local copies exist, their real bytes are hashed and compared too.
 
 **Fixed**
 
@@ -38,7 +51,7 @@ All notable changes are documented here. Versions follow [Semantic Versioning](h
 **Added**
 
 - **Light installer.** AI model weights are no longer bundled into the NSIS package; only binaries, the engine runtime and documentation are installed.
-- **Online model manager.** A new card in Diagnostics lists RIFE v4.26/v4.25-lite/v4.6/anime, Real-ESRGAN x4plus/animevideov3 and Whisper GGML tiny/base/small with exact byte sizes, descriptions and verified official URLs. Downloads stream into `models/` with real progress, MB/s speed and SHA-256 verification before the file is committed; models without a verified official URL are reported honestly and cannot be downloaded. Installed models can be deleted in one click.
+- **Online model manager.** A new card in Diagnostics lists RIFE v4.6/anime, Real-ESRGAN x4plus/animevideov3 and Whisper GGML tiny/base/small with exact byte sizes, descriptions and verified official URLs. Downloads stream into the user models folder with real progress, MB/s speed and SHA-256 verification before the file is committed. Installed models can be deleted in one click.
 - **Iterative Target Size.** For NVENC/AV1/VVC the real output size is measured after each pass. If it deviates from the target by more than 3%, the bitrate is recalculated and the file is re-encoded (up to three attempts). The final measured size, target and attempt count are displayed in Pro Studio.
 - **Compare proxy.** FFmpeg creates a real H.264/MP4 proxy with `CREATE_NO_WINDOW` for MKV/HEVC/VVC inputs so WebView2 can play them; proxies are removed when the application closes.
 - **CI and Rust tests.** GitHub Actions run `cargo check`, `cargo test`, `npm run build` and an i18n completeness check. Unit tests cover the target-bitrate formula, progress parsers, the model catalog and translation keys.
@@ -85,6 +98,19 @@ All notable changes are documented here. Versions follow [Semantic Versioning](h
 
 ## Русский
 
+### 4.2.5 — Novator Edition (безопасная интерполяция 4K)
+
+**Исправлено**
+
+- **Крах интерполяции 4K.** Официальная сборка `rife-ncnn-vulkan` 2022 года падает с `0xC0000005` при интерполяции кадров 3840x2160 на видеокартах среднего класса (например, RTX 3050). Если масштаб выше 1920x1080 сочетается с RIFE (`2x`/`3x`/`4x`/`60`/`120`), приложение честно снижает рабочее разрешение интерполяции до 1080p и пишет предупреждение в журнал движка вместо ошибки с кодом 1/2.
+
+### 4.2.4 — Novator Edition (совместимость RIFE)
+
+**Исправлено**
+
+- **Тест 5 секунд и любая интерполяция RIFE.** Встроенный `rife-ncnn-vulkan` — официальная сборка 2022 года и не умеет работать с моделями RIFE v4.26 / v4.25-lite из форка TNTwise: они падают с `0xC0000005`. Движок всегда выбирает самую старшую найденную модель, поэтому скачанная v4.26 ломала любую интерполяцию. Обе записи удалены из каталога, а уже скачанные копии перед кодированием переносятся в `%LOCALAPPDATA%\RTX Media Master\DisabledModels`. Проверенные RIFE v4.6 и RIFE Anime остаются доступными и работают.
+- **Тест каталога.** Ожидаемое число проверенных файлов — 15 (7 моделей) вместо 19.
+
 ### 4.2.3 — Novator Edition (доступное хранилище моделей)
 
 **Исправлено**
@@ -96,8 +122,8 @@ All notable changes are documented here. Versions follow [Semantic Versioning](h
 
 **Добавлено**
 
-- **Полный менеджер моделей.** Файлы `.bin`/`.param` моделей Real-ESRGAN `x4plus` и `animevideov3-x4` опубликованы как проверенные ассеты в техническом релизе `models-assets`. У всех записей каталога теперь есть реальные HTTPS-ссылки: все 9 моделей (19 файлов) скачиваются в один клик из «Диагностики» → «Менеджер моделей».
-- **Проверка каталога.** Rust-тесты проверяют все 19 URL, размеры и SHA-256; при наличии локальных копий хэшируются их реальные байты.
+- **Полный менеджер моделей.** Файлы `.bin`/`.param` моделей Real-ESRGAN `x4plus` и `animevideov3-x4` опубликованы как проверенные ассеты в техническом релизе `models-assets`. У всех записей каталога теперь есть реальные HTTPS-ссылки: все 7 моделей (15 файлов) скачиваются в один клик из «Диагностики» → «Менеджер моделей».
+- **Проверка каталога.** Rust-тесты проверяют все 15 URL, размеры и SHA-256; при наличии локальных копий хэшируются их реальные байты.
 
 **Исправлено**
 
@@ -113,7 +139,7 @@ All notable changes are documented here. Versions follow [Semantic Versioning](h
 **Добавлено**
 
 - **Лёгкий установщик.** Веса моделей больше не включаются в NSIS-пакет: ставятся только бинарники, окружение движка и документация.
-- **Онлайн-менеджер моделей.** Новая карточка в «Диагностике» со списком RIFE v4.26/v4.25-lite/v4.6/anime, Real-ESRGAN x4plus/animevideov3 и Whisper GGML tiny/base/small: точные размеры в байтах, описания и проверенные официальные ссылки. Загрузка идёт потоково в `models/` с реальным прогрессом, скоростью MB/s и проверкой SHA-256 до установки; для моделей без проверенной ссылки это честно сообщается. Удалённые модели можно удалить в один клик.
+- **Онлайн-менеджер моделей.** Новая карточка в «Диагностике» со списком RIFE v4.6/anime, Real-ESRGAN x4plus/animevideov3 и Whisper GGML tiny/base/small: точные размеры в байтах, описания и проверенные официальные ссылки. Загрузка идёт потоково в пользовательскую папку моделей с реальным прогрессом, скоростью MB/s и проверкой SHA-256 до установки. Удалённые модели можно удалить в один клик.
 - **Итеративный Target Size.** Для NVENC/AV1/VVC реальный размер результата измеряется после каждого прохода. При отклонении от цели более 3% битрейт пересчитывается и файл кодируется заново (до трёх попыток). Итоговый размер, цель и число попыток показываются в Pro Studio.
 - **Прокси для сравнения.** FFmpeg создаёт настоящий H.264/MP4-прокси с `CREATE_NO_WINDOW` для MKV/HEVC/VVC, чтобы WebView2 мог воспроизвести их; прокси удаляются при закрытии приложения.
 - **CI и Rust-тесты.** GitHub Actions запускают `cargo check`, `cargo test`, `npm run build` и проверку i18n. Юнит-тесты покрывают формулу битрейта, парсеры прогресса, каталог моделей и ключи переводов.
