@@ -10,6 +10,12 @@ All notable changes are documented here. Versions follow [Semantic Versioning](h
 
 ## English
 
+### 4.2.9 — Novator Edition (patch, 2026-12-01)
+
+**Fixed**
+- **Real-ESRGAN `realesr-animevideov3` not found for `2x`/`3x` scales.** The UI scanner strips `-x4` from `realesr-animevideov3-x4.param/.bin` and displays `realesr-animevideov3`, but `upscale_video` previously looked for `realesr-animevideov3.param` (no scale suffix) and failed with `модель realesr-animevideov3 не найдена`. Replaced `find_realesrgan_model_dir()` with `find_realesrgan_model(model_name, scale)` which resolves `{base}-xN.param/.bin` across all model directories, preferring the exact target scale and falling back to any available larger scale (e.g. `x4`) passed to `realesrgan-ncnn-vulkan.exe` via `-n`/`-s`.
+- **Single-pass downscaling.** When the resolved model scale exceeds the target scale (e.g. `x4` model for `2x`), `reassemble_frames()` now applies `-vf scale=w:h:flags=lanczos` in the same FFmpeg pass that muxes audio/subtitles/metadata, downscaling the upscaled frames to the target resolution without a second encode.
+
 ### 4.2.7 — Novator Edition (2026-12-01)
 
 **Installer:** `RTX Media Master v4.2.7 — Novator Edition_4.2.7_x64-setup.exe` (108,120,850 bytes)  
@@ -124,6 +130,12 @@ All notable changes are documented here. Versions follow [Semantic Versioning](h
 <a id="русский"></a>
 
 ## Русский
+
+### 4.2.9 — Novator Edition (патч, 2026-12-01)
+
+**Исправлено**
+- **Модель Real-ESRGAN `realesr-animevideov3` не найдена для масштабов `2x`/`3x`.** Сканер UI обрезает `-x4` у `realesr-animevideov3-x4.param/.bin` и отображает `realesr-animevideov3`, но `upscale_video` ранее искал `realesr-animevideov3.param` (без суффикса масштаба) и падал с `модель realesr-animevideov3 не найдена`. Функция `find_realesrgan_model_dir()` заменена на `find_realesrgan_model(model_name, scale)`, которая разрешает `{base}-xN.param/.bin` во всех каталогах моделей, предпочитая точный целевой масштаб и откатываясь к любому доступному большему (например, `x4`), передаваемому в `realesrgan-ncnn-vulkan.exe` через `-n`/`-s`.
+- **Downscaling в один проход.** Если реальный масштаб модели больше целевого (например, модель `x4` при цели `2x`), `reassemble_frames()` теперь накладывает `-vf scale=w:h:flags=lanczos` в том же проходе FFmpeg, который мукстует аудио/субтитры/метаданные, уменьшая апскейленные кадры до целевого разрешения без второго кодирования.
 
 ### 4.2.7 — Novator Edition (2026-12-01)
 

@@ -3,7 +3,7 @@
 <div align="center">
   <img src="docs/branding/app-icon.png" alt="RTX Media Master" width="180" />
   <h1>RTX Media Master</h1>
-  <h3>v4.2.8 — Novator Edition</h3>
+  <h3>v4.2.9 — Novator Edition</h3>
   <p>
     Локальная студия видео на нативном Rust: интерполяция RIFE 60/120 FPS, сжатие под точный размер,
     AI-апскейл Real-ESRGAN, субтитры Whisper.cpp, монтажная обрезка и реставрация.<br />
@@ -11,6 +11,12 @@
     В v4.2.8: исправлена сборка кадров RIFE/Real-ESRGAN с форматом JPG (`detect_frame_ext`) — FFmpeg
     теперь собирает видео из реальных `.png`-кадров вывода инструмента, а не предполагает формат
     входных кадров. Все 7 E2E-сценариев пройдены.
+  </p>
+  <p>
+    <strong>v4.2.9 патч:</strong> фоллбэк масштаба модели Real-ESRGAN — `realesr-animevideov3` теперь
+    разрешает `realesr-animevideov3-x4.param/.bin`, если веса `x2`/`x3` отсутствуют, и_downscale_
+    до целевого разрешения в одном проходе FFmpeg (`scale=...:flags=lanczos`) вместо ошибки
+    `модель ... не найдена`.
   </p>
   <p>
     <a href="https://github.com/xzktotobro1-ui/media-compilator-master/releases/latest">Скачать</a> ·

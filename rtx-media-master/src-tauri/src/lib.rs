@@ -1917,6 +1917,7 @@ fn reassemble_frames(
     fps: f64,
     _format: &str,
     duration: f64,
+    scale_to: Option<(u32, u32)>,
 ) -> Result<i32, String> {
     let _ = app.emit("engine-log", "Сборка результата через ffmpeg…");
     // RIFE / Real-ESRGAN всегда выводят .png; берём расширение из реальных файлов.
@@ -1931,6 +1932,13 @@ fn reassemble_frames(
         "-i", input,
         "-map", "0:v:0", "-map", "1:a?", "-map", "1:s?",
         "-map_metadata", "1", "-map_chapters", "1",
+    ]);
+    // При downscaling после апскейла моделью с большим масштабом (например x4 вместо x2)
+    // уменьшаем кадр до целевого разрешния в том же проходе кодирования.
+    if let Some((w, h)) = scale_to {
+        cmd.args(["-vf", &format!("scale={w}:{h}:flags=lanczos")]);
+    }
+    cmd.args([
         "-c:v", "libx264", "-crf", "18", "-preset", "medium", "-pix_fmt", "yuv420p",
         "-c:a", "copy", "-c:s", "copy", "-shortest", output,
     ]);
@@ -1948,27 +1956,72 @@ pub struct UpscaleArgs {
     pub format: String,
 }
 
-/// Find the Real-ESRGAN model directory for a given model name.
-/// Returns the directory containing the .bin and .param files.
-fn find_realesrgan_model_dir(model_name: &str) -> Option<PathBuf> {
-    for dir in model_dirs() {
-        // Check if model exists as a subdirectory (preferred structure)
-        let model_dir = dir.join(model_name);
-        if model_dir.is_dir() {
-            let param_file = model_dir.join(format!("{model_name}.param"));
-            let bin_file = model_dir.join(format!("{model_name}.bin"));
-            if param_file.is_file() && bin_file.is_file() {
-                return Some(model_dir);
+/// Выделяет базовое имя модели Real-ESRGAN и явный масштаб, если он задан в имени.
+/// `realesr-animevideov3`   → ("realesr-animevideov3", None)
+/// `realesr-animevideov3-x4` → ("realesr-animevideov3", Some(4))
+/// `realesrgan-x4plus`       → ("realesrgan-x4plus", None)  («-x4plus» не число масштаба)
+fn realesrgan_model_base(name: &str) -> (String, Option<u32>) {
+    let mut base = name.to_string();
+    let mut explicit: Option<u32> = None;
+    if let Some(idx) = name.rfind("-x") {
+        let tail = &name[idx + 2..];
+        if let Ok(n) = tail.parse::<u32>() {
+            if n > 1 {
+                base = name[..idx].to_string();
+                explicit = Some(n);
             }
         }
-        // Check for loose .param/.bin files in the model directory root
-        let param_file = dir.join(format!("{model_name}.param"));
-        let bin_file = dir.join(format!("{model_name}.bin"));
-        if param_file.is_file() && bin_file.is_file() {
-            return Some(dir);
+    }
+    (base, explicit)
+}
+
+/// Разрешает веса Real-ESRGAN для пары (модель, целевой масштаб).
+/// Возвращает (каталог с .param/.bin, имя модели для ключа -n, реальный масштаб весов).
+/// Поиск ведётся в порядке приоритета:
+///   1. точный целевой масштаб {base}-x{scale} — downscaling не требуется,
+///   2. явный масштаб из имени модели (если он >= целевого),
+///   3. любой доступный больший масштаб (x4 → x3 → x2) — результат затем
+///      уменьшается до целевого разрешения со стороны вызывающей стороны.
+fn find_realesrgan_model(model_name: &str, scale: u32) -> Result<(PathBuf, String, u32), String> {
+    let (base, explicit) = realesrgan_model_base(model_name);
+
+    let mut candidates: Vec<u32> = Vec::new();
+    candidates.push(scale);
+    if let Some(s) = explicit {
+        if s >= scale && s != scale && !candidates.contains(&s) {
+            candidates.push(s);
         }
     }
-    None
+    for &s in &[4u32, 3, 2] {
+        if s > scale && !candidates.contains(&s) {
+            candidates.push(s);
+        }
+    }
+
+    for dir in model_dirs() {
+        for &s in &candidates {
+            let stem = format!("{base}-x{s}");
+
+            // Модель в подкаталоге models/<base>/<stem>.{param,bin}
+            let sub_dir = dir.join(&base);
+            let param = sub_dir.join(format!("{stem}.param"));
+            let bin = sub_dir.join(format!("{stem}.bin"));
+            if param.is_file() && bin.is_file() {
+                return Ok((sub_dir, stem, s));
+            }
+
+            // Рыхлые файлы models/<stem>.{param,bin}
+            let param = dir.join(format!("{stem}.param"));
+            let bin = dir.join(format!("{stem}.bin"));
+            if param.is_file() && bin.is_file() {
+                return Ok((dir, stem, s));
+            }
+        }
+    }
+
+    Err(format!(
+        "веса модели {model_name} (x{scale}) не найдены: ожидались файлы {base}-xN.param/.bin в каталоге моделей"
+    ))
 }
 
 #[tauri::command]
@@ -1980,12 +2033,20 @@ async fn upscale_video(app: AppHandle, args: UpscaleArgs) -> Result<(), String> 
         if !realesrgan_path().exists() {
             return Err("realesrgan-ncnn-vulkan.exe не найден".to_string());
         }
-        let model_dir = find_realesrgan_model_dir(&args.model)
-            .ok_or_else(|| format!("модель {} не найдена", args.model))?;
-        let (duration, fps, _w, _h) = probe_video_info(&args.input)?;
+        let (duration, fps, width, height) = probe_video_info(&args.input)?;
         if fps <= 0.0 {
             return Err("не удалось определить FPS исходника".to_string());
         }
+        let (model_dir, model_stem, model_scale) =
+            find_realesrgan_model(&args.model, args.scale)?;
+
+        if model_scale > args.scale {
+            let _ = app.emit("engine-log", format!(
+                "Real-ESRGAN: модель x{} недоступна, используется x{} с downscaling до целевого разрешения",
+                args.scale, model_scale
+            ));
+        }
+
         let work = make_temp_dir("upscale")?;
         let frames = work.join("frames");
         let upscaled = work.join("upscaled");
@@ -1998,8 +2059,8 @@ async fn upscale_video(app: AppHandle, args: UpscaleArgs) -> Result<(), String> 
         cmd.args([
             "-i", &frames.to_string_lossy(),
             "-o", &upscaled.to_string_lossy(),
-            "-n", &args.model,
-            "-s", &args.scale.to_string(),
+            "-n", &model_stem,
+            "-s", &model_scale.to_string(),
             "-t", &args.tile.to_string(),
             "-m", &model_dir.to_string_lossy(),
             "-f", &args.format,
@@ -2010,7 +2071,23 @@ async fn upscale_video(app: AppHandle, args: UpscaleArgs) -> Result<(), String> 
             let _ = app.emit("engine-done", code);
             return Err(format!("Real-ESRGAN: код {code}"));
         }
-        let code = reassemble_frames(&app, &upscaled, &args.input, &args.output, fps, &args.format, duration)?;
+        let scale_to = if model_scale > args.scale {
+            let w = (width.saturating_mul(args.scale)) & !1u32;
+            let h = (height.saturating_mul(args.scale)) & !1u32;
+            Some((w, h))
+        } else {
+            None
+        };
+        let code = reassemble_frames(
+            &app,
+            &upscaled,
+            &args.input,
+            &args.output,
+            fps,
+            &args.format,
+            duration,
+            scale_to,
+        )?;
         if code != 0 {
             let _ = app.emit("engine-done", code);
             return Err(format!("ffmpeg: сборка, код {code}"));
@@ -2078,7 +2155,16 @@ async fn rife_interpolate(app: AppHandle, args: RifeArgs) -> Result<(), String> 
             let _ = app.emit("engine-done", code);
             return Err(format!("RIFE: код {code}"));
         }
-        let code = reassemble_frames(&app, &interpolated, &args.input, &args.output, fps * factor as f64, &args.format, duration)?;
+        let code = reassemble_frames(
+            &app,
+            &interpolated,
+            &args.input,
+            &args.output,
+            fps * factor as f64,
+            &args.format,
+            duration,
+            None,
+        )?;
         if code != 0 {
             let _ = app.emit("engine-done", code);
             return Err(format!("ffmpeg: сборка, код {code}"));
@@ -2646,7 +2732,7 @@ async fn download_model(app: AppHandle, id: String) -> Result<(), String> {
             .find(|e| e.id == id)
             .ok_or("модель не найдена в каталоге")?;
         let client = reqwest::Client::builder()
-            .user_agent("RTX-Media-Master/4.2.8")
+            .user_agent("RTX-Media-Master/4.2.9")
             .build()
             .map_err(|e| e.to_string())?;
         for file in &entry.files {
@@ -2970,5 +3056,30 @@ mod tests {
         }
         assert_eq!(remote_files, 15, "ожидались реальные URL для всех 15 файлов");
         let _ = local_files_verified;
+    }
+
+    #[test]
+    fn realesrgan_model_base_strips_scale_suffix() {
+        assert_eq!(
+            realesrgan_model_base("realesr-animevideov3"),
+            ("realesr-animevideov3".to_string(), None)
+        );
+        assert_eq!(
+            realesrgan_model_base("realesr-animevideov3-x4"),
+            ("realesr-animevideov3".to_string(), Some(4))
+        );
+        assert_eq!(
+            realesrgan_model_base("realesr-animevideov3-x2"),
+            ("realesr-animevideov3".to_string(), Some(2))
+        );
+        // «-x4plus» — не суффикс масштаба, имя не обрезается
+        assert_eq!(
+            realesrgan_model_base("realesrgan-x4plus"),
+            ("realesrgan-x4plus".to_string(), None)
+        );
+        assert_eq!(
+            realesrgan_model_base("custom-model-x3"),
+            ("custom-model".to_string(), Some(3))
+        );
     }
 }

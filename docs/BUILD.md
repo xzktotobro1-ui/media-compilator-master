@@ -1,4 +1,4 @@
-# Сборка из исходников (v4.2.8)
+# Сборка из исходников (v4.2.9)
 
 RTX Media Master — приложение на **Tauri 2 + React 19 + TypeScript + Rust**. Вся оркестрация обработки видео выполняется нативным Rust-кодом в `src-tauri`; внешние утилиты запускаются как дочерние процессы без консольных окон.
 
@@ -44,7 +44,7 @@ npm run tauri build
 Готовый установщик появится по пути:
 
 ```
-rtx-media-master/src-tauri/target/release/bundle/nsis/RTX Media Master v4.2.8 — Novator Edition_4.2.8_x64-setup.exe
+rtx-media-master/src-tauri/target/release/bundle/nsis/RTX Media Master v4.2.9 — Novator Edition_4.2.9_x64-setup.exe
 ```
 
 Проверка перед коммитом:

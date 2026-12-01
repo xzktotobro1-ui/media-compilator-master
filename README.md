@@ -3,7 +3,7 @@
 <div align="center">
   <img src="docs/branding/app-icon.png" alt="RTX Media Master" width="180" />
   <h1>RTX Media Master</h1>
-  <h3>v4.2.8 — Novator Edition</h3>
+  <h3>v4.2.9 — Novator Edition</h3>
   <p>
     A local, native-Rust video studio: RIFE 60/120 FPS interpolation, exact-size compression,
     Real-ESRGAN AI upscaling, Whisper.cpp subtitles, timeline trimming and restoration.<br />
@@ -11,6 +11,11 @@
     v4.2.8 includes the RIFE/Real-ESRGAN JPG frame-assembly fix (`detect_frame_ext`): FFmpeg now
     assembles interpolated/upscaled frames from the real `.png` tool output instead of assuming the
     input frame format. All 7 E2E scenarios pass.
+  </p>
+  <p>
+    <strong>v4.2.9 patch:</strong> Real-ESRGAN model scale fallback — `realesr-animevideov3` now resolves
+    `realesr-animevideov3-x4.param/.bin` when `x2`/`x3` weights are missing and downscalesto the target
+    resolution in a single FFmpeg pass (`scale=...:flags=lanczos`) instead of reporting `модель ... не найдена`.
   </p>
   <p>
     <a href="https://github.com/xzktotobro1-ui/media-compilator-master/releases/latest">Download</a> ·
