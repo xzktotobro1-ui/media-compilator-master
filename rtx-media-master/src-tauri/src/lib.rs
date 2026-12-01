@@ -1897,17 +1897,31 @@ fn extract_frames(app: &AppHandle, input: &str, dir: &Path, format: &str, durati
     Ok(count_frames(dir))
 }
 
+/// Определяет реальное расширение кадров, которые выдал инструмент (RIFE / Real-ESRGAN).
+/// Оба инструмента всегда пишут `.png`, независимо от запрошенного формата входных кадров,
+/// поэтому этап сборки должен опираться на реальные файлы, а не на `format` из аргументов.
+fn detect_frame_ext(frames: &Path) -> &'static str {
+    for cand in ["00000000.png", "00000001.png", "00000000.jpg", "00000001.jpg"] {
+        if frames.join(cand).is_file() {
+            return cand.split('.').last().unwrap_or("png");
+        }
+    }
+    "png"
+}
+
 fn reassemble_frames(
     app: &AppHandle,
     frames: &Path,
     input: &str,
     output: &str,
     fps: f64,
-    format: &str,
+    _format: &str,
     duration: f64,
 ) -> Result<i32, String> {
     let _ = app.emit("engine-log", "Сборка результата через ffmpeg…");
-    let pattern = frames.join(format!("%08d.{format}"));
+    // RIFE / Real-ESRGAN всегда выводят .png; берём расширение из реальных файлов.
+    let ext = detect_frame_ext(frames);
+    let pattern = frames.join(format!("%08d.{ext}"));
     let mut cmd = hidden_command(tool_path("ffmpeg"));
     cmd.args([
         "-y", "-v", "error",
@@ -2632,7 +2646,7 @@ async fn download_model(app: AppHandle, id: String) -> Result<(), String> {
             .find(|e| e.id == id)
             .ok_or("модель не найдена в каталоге")?;
         let client = reqwest::Client::builder()
-            .user_agent("RTX-Media-Master/4.2.7")
+            .user_agent("RTX-Media-Master/4.2.8")
             .build()
             .map_err(|e| e.to_string())?;
         for file in &entry.files {

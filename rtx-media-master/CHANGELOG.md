@@ -1,5 +1,19 @@
 # RTX Media Master — Changelog
 
+## v4.2.8 — Novator Edition (2026-12-01)
+
+### Fixed (E2E Verified: 7/7 scenarios PASS)
+- **RIFE / Real-ESRGAN JPG Frame-Assembly Bug** — Added `detect_frame_ext()` helper in `reassemble_frames()`. `rife-ncnn-vulkan.exe` and `realesrgan-ncnn-vulkan.exe` always emit `.png` frames (`interpolated/%08d.png` / `upscaled/%08d.png`) regardless of the input frame format, so the final FFmpeg assembly step now reads the real `.png` output frames instead of blindly reusing the user-selected input format (`JPG`). Fixes `Error opening input file ...\%08d.jpg: No such file or directory` during RIFE 2x JPG testing.
+
+### Changed
+- Bumped version to `4.2.8` across `Cargo.toml`, `tauri.conf.json`, `package.json`, `src/lib.rs` user-agent, README files.
+
+### Technical Details
+- `detect_frame_ext()` probes the output frames folder for `00000000/00000001` in `.png`/`.jpg` and falls back to `.png`.
+- All 7 E2E scenarios passed: Cyrillic path transcode, target size compression, RIFE 2x interpolation, Real-ESRGAN 2x upscaling, Whisper + hardsub, trim + GIF export, batch queue + cleanup.
+
+---
+
 ## v4.2.7 — Novator Edition (2025-12-01)
 
 ### Fixed (E2E Verified: 7/7 scenarios PASS)

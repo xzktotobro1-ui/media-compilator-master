@@ -3,14 +3,14 @@
 <div align="center">
   <img src="docs/branding/app-icon.png" alt="RTX Media Master" width="180" />
   <h1>RTX Media Master</h1>
-  <h3>v4.2.7 — Novator Edition</h3>
+  <h3>v4.2.8 — Novator Edition</h3>
   <p>
     A local, native-Rust video studio: RIFE 60/120 FPS interpolation, exact-size compression,
     Real-ESRGAN AI upscaling, Whisper.cpp subtitles, timeline trimming and restoration.<br />
     Fully offline, no account, no servers. Every number comes from real processes and files.<br />
-    v4.2.7 adds four verified fixes: global TAURI_RESOURCE_DIR initialization at startup,
-    Real-ESRGAN subdirectory model lookup, Windows subtitles filter quoting/escaping,
-    and explicit -f gif muxer. All 7 E2E scenarios pass.
+    v4.2.8 includes the RIFE/Real-ESRGAN JPG frame-assembly fix (`detect_frame_ext`): FFmpeg now
+    assembles interpolated/upscaled frames from the real `.png` tool output instead of assuming the
+    input frame format. All 7 E2E scenarios pass.
   </p>
   <p>
     <a href="https://github.com/xzktotobro1-ui/media-compilator-master/releases/latest">Download</a> ·
@@ -49,7 +49,7 @@
 - **RU/EN interface.** A language switch in the header translates every tab and dialog instantly and remembers the choice.
 - **Diagnostics and About.** Real tool/filter checks, model scanner, technology stack, author, GitHub links, full MIT License and third-party licenses from `NOTICE.md`.
 - **No console windows.** Every child process is spawned with `CREATE_NO_WINDOW` on Windows.
-- **v4.2.7 verified fixes.** Global `TAURI_RESOURCE_DIR` initialization at startup; Real-ESRGAN subdirectory model lookup (`Models/<model-id>/`); Windows `subtitles` filter path escaping (colons, backslashes, quotes); explicit `-f gif` muxer for GIF export.
+- **v4.2.8 verified fixes.** RIFE/Real-ESRGAN JPG frame-assembly fix (`detect_frame_ext`): FFmpeg assembly now reads the real `.png` output frames instead of assuming the input frame format. All 7 E2E scenarios pass.
 
 <table>
   <tr>
