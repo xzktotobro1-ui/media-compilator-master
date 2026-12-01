@@ -1,4 +1,4 @@
-# NOTICE — RTX Media Master v4.2.5
+# NOTICE — RTX Media Master v4.2.7
 
 RTX Media Master is distributed as a Tauri 2 desktop application for Windows.
 The repository contains source code only. Runtime binaries and model files are
@@ -25,7 +25,8 @@ components retain their own licenses.
 | React | MIT | Frontend library |
 | Tailwind CSS | MIT | Styling framework |
 
-The NSIS installer places executables and models next to `rtx-media-master.exe`
-in `bin/`, `engine/` and `models/`. If you redistribute a build containing
+The NSIS installer (currentUser mode) places executables under `resources/bin/` and `resources/engine/`
+next to `rtx-media-master.exe`. Models are stored in `%LOCALAPPDATA%\RTX Media Master\Models\`
+and are not bundled. If you redistribute a build containing
 GPL-licensed FFmpeg components, comply with their license terms and provide the
 corresponding source offer.

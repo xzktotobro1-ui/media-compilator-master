@@ -10,6 +10,28 @@ All notable changes are documented here. Versions follow [Semantic Versioning](h
 
 ## English
 
+### 4.2.7 — Novator Edition (2026-12-01)
+
+**Installer:** `RTX Media Master v4.2.7 — Novator Edition_4.2.7_x64-setup.exe` (108,120,850 bytes)  
+**SHA-256:** `EBE6EFE03ADF0B9DEFA2C5D3121BF3BEC9EC24A6C18A7A4BC48515A7156822BD`
+
+**Fixed (E2E Verified: 7/7 scenarios PASS)**
+- **Global TAURI_RESOURCE_DIR initialization at startup.** `TAURI_RESOURCE_DIR` is initialized once globally in Tauri's `.setup()` hook at application start. All command handlers reliably resolve `resources/bin/` and `resources/engine/` on clean NSIS installations.
+- **Real-ESRGAN subdirectory model lookup.** Added `find_realesrgan_model_dir()` to locate model subdirectories containing `.bin`/`.param` pairs under `Models/<model-id>/`. The `-m` flag points directly to the model's exact directory, eliminating `unknown model dir type` errors.
+- **FFmpeg `subtitles` filter path escaping on Windows.** Added `escape_subtitles_path()` helper that wraps Windows paths in single quotes and properly escapes colons, backslashes, and single quotes for the `subtitles` filter (hardsub branch).
+- **GIF export muxer & output path.** Added strict validation in `process_edit` ensuring GIF output paths are valid files ending with `.gif`. Explicit `-f gif` flag passed to FFmpeg to prevent `image2` sequence muxer errors.
+
+**Changed**
+- Removed all `init_tauri_resource_dir(&app)` calls from 8 command handlers (now handled in setup hook).
+- Updated user-agent string for model downloads to `RTX-Media-Master/4.2.7`.
+- Updated product name to "RTX Media Master v4.2.7 — Novator Edition" in `tauri.conf.json` and `Cargo.toml`.
+
+**Technical Details**
+- `TAURI_RESOURCE_DIR` uses `Mutex<Option<PathBuf>>` for thread-safe initialization at startup.
+- Real-ESRGAN model scanning prefers subdirectory structure (`Models/<model-id>/<model-id>.bin/.param`).
+- GIF export uses `-f gif` explicitly and validates output extension.
+- All 7 E2E scenarios passed: Cyrillic path transcode, target size compression, RIFE 2x interpolation, Real-ESRGAN 2x upscaling, Whisper + hardsub, trim + GIF export, batch queue + cleanup.
+
 ### 4.2.6 — Novator Edition (resource bundling fix & E2E verified)
 
 **Fixed**
@@ -102,6 +124,28 @@ All notable changes are documented here. Versions follow [Semantic Versioning](h
 <a id="русский"></a>
 
 ## Русский
+
+### 4.2.7 — Novator Edition (2026-12-01)
+
+**Установщик:** `RTX Media Master v4.2.7 — Novator Edition_4.2.7_x64-setup.exe` (108,120,850 байт)  
+**SHA-256:** `EBE6EFE03ADF0B9DEFA2C5D3121BF3BEC9EC24A6C18A7A4BC48515A7156822BD`
+
+**Исправлено (E2E Verified: 7/7 сценариев PASS)**
+- **Глобальная инициализация TAURI_RESOURCE_DIR при старте.** `TAURI_RESOURCE_DIR` инициализируется один раз глобально в хуке `.setup()` Tauri при запуске приложения. Все обработчики команд надежно резолвят `resources/bin/` и `resources/engine/` на чистых NSIS-установках.
+- **Поиск моделей Real-ESRGAN в подкаталогах.** Добавлена функция `find_realesrgan_model_dir()` для поиска подкаталогов моделей с парами `.bin`/`.param` в структуре `Models/<model-id>/`. Флаг `-m` указывает точно на каталог модели, устраняя ошибки `unknown model dir type`.
+- **Экранирование путей в FFmpeg фильтре `subtitles` на Windows.** Добавлен хелпер `escape_subtitles_path()`, который оборачивает пути Windows в одинарные кавычки и корректно экранирует двоеточия, обратные слэши и одинарные кавычки для фильтра `subtitles` (ветка hardsub).
+- **Муксер GIF и путь вывода.** Добавлена строгая валидация в `process_edit`: пути для GIF должны быть валидными файлами с расширением `.gif`. Явный флаг `-f gif` передаётся в FFmpeg для предотвращения ошибок муксера `image2` sequence.
+
+**Изменено**
+- Убраны все вызовы `init_tauri_resource_dir(&app)` из 8 обработчиков команд (теперь обрабатывается в setup-хуке).
+- Обновлён user-agent для скачивания моделей на `RTX-Media-Master/4.2.7`.
+- Обновлено имя продукта на "RTX Media Master v4.2.7 — Novator Edition" в `tauri.conf.json` и `Cargo.toml`.
+
+**Технические детали**
+- `TAURI_RESOURCE_DIR` использует `Mutex<Option<PathBuf>>` для потокобезопасной инициализации при старте.
+- Сканирование моделей Real-ESRGAN предпочитает структуру подкаталогов (`Models/<model-id>/<model-id>.bin/.param`).
+- GIF-экспорт использует явный `-f gif` и валидирует расширение вывода.
+- Все 7 E2E-сценариев пройдены: транскодирование путей на кириллице, сжатие Target Size, интерполяция RIFE 2x, апскейл Real-ESRGAN 2x, Whisper + hardsub, обрезка + GIF, пакетная очередь + очистка.
 
 ### 4.2.6 — Novator Edition (исправлена упаковка ресурсов и E2E верификация)
 

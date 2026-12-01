@@ -23,7 +23,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '22'
           cache: 'npm'
           cache-dependency-path: rtx-media-master/package-lock.json
       
@@ -55,7 +55,7 @@ jobs:
       - name: Build Tauri app
         working-directory: ./rtx-media-master
         run: |
-          cargo tauri build --target x86_64-pc-windows-msvc
+          npm run tauri build -- --target x86_64-pc-windows-msvc
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - name: Create GitHub Release
