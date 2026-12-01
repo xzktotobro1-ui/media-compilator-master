@@ -2632,7 +2632,7 @@ async fn download_model(app: AppHandle, id: String) -> Result<(), String> {
             .find(|e| e.id == id)
             .ok_or("модель не найдена в каталоге")?;
         let client = reqwest::Client::builder()
-            .user_agent("RTX-Media-Master/4.2.7")
+            .user_agent("RTX-Media-Master/4.2.6")
             .build()
             .map_err(|e| e.to_string())?;
         for file in &entry.files {
