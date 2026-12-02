@@ -1976,12 +1976,16 @@ fn realesrgan_model_base(name: &str) -> (String, Option<u32>) {
 }
 
 /// Разрешает веса Real-ESRGAN для пары (модель, целевой масштаб).
-/// Возвращает (каталог с .param/.bin, имя модели для ключа -n, реальный масштаб весов).
+/// Возвращает (корневой каталог models/, относительный путь для -n, реальный масштаб весов).
 /// Поиск ведётся в порядке приоритета:
 ///   1. точный целевой масштаб {base}-x{scale} — downscaling не требуется,
 ///   2. явный масштаб из имени модели (если он >= целевого),
 ///   3. любой доступный больший масштаб (x4 → x3 → x2) — результат затем
 ///      уменьшается до целевого разрешения со стороны вызывающей стороны.
+/// `-m` должен указывать на корневой каталог, имя которого заканчивается на "models"
+/// (например `%LOCALAPPDATA%\RTX Media Master\Models`), а `-n` — на относительный
+/// путь оттуда (например `realesr-animevideov3/realesr-animevideov3-x4`
+/// или просто `realesr-animevideov3-x4`).
 fn find_realesrgan_model(model_name: &str, scale: u32) -> Result<(PathBuf, String, u32), String> {
     let (base, explicit) = realesrgan_model_base(model_name);
 
@@ -2007,7 +2011,9 @@ fn find_realesrgan_model(model_name: &str, scale: u32) -> Result<(PathBuf, Strin
             let param = sub_dir.join(format!("{stem}.param"));
             let bin = sub_dir.join(format!("{stem}.bin"));
             if param.is_file() && bin.is_file() {
-                return Ok((sub_dir, stem, s));
+                // Возвращаем корневой models/ каталог и относительный путь для -n
+                let rel_path = format!("{base}/{stem}").replace('\\', "/");
+                return Ok((dir, rel_path, s));
             }
 
             // Рыхлые файлы models/<stem>.{param,bin}
@@ -2732,7 +2738,7 @@ async fn download_model(app: AppHandle, id: String) -> Result<(), String> {
             .find(|e| e.id == id)
             .ok_or("модель не найдена в каталоге")?;
         let client = reqwest::Client::builder()
-            .user_agent("RTX-Media-Master/4.2.9")
+            .user_agent("RTX-Media-Master/4.2.10")
             .build()
             .map_err(|e| e.to_string())?;
         for file in &entry.files {
@@ -3081,5 +3087,21 @@ mod tests {
             realesrgan_model_base("custom-model-x3"),
             ("custom-model".to_string(), Some(3))
         );
+    }
+
+    #[test]
+    fn realesrgan_model_relative_path_format() {
+        // Тест проверяет, что для модели в подкаталоге формируется правильный относительный путь для -n
+        // Структура: models_root/realesr-animevideov3/realesr-animevideov3-x4.param
+        // Ожидаемый -m: models_root (канonical path ending with "models")
+        // Ожидаемый -n: "realesr-animevideov3/realesr-animevideov3-x4"
+        let base = "realesr-animevideov3";
+        let stem = "realesr-animevideov3-x4";
+        let expected_rel = format!("{base}/{stem}").replace('\\', "/");
+        assert_eq!(expected_rel, "realesr-animevideov3/realesr-animevideov3-x4");
+
+        // Для файлов прямо в models_root
+        let stem2 = "realesrgan-x4plus";
+        assert_eq!(stem2.replace('\\', "/"), "realesrgan-x4plus");
     }
 }

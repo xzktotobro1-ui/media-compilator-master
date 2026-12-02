@@ -10,6 +10,11 @@ All notable changes are documented here. Versions follow [Semantic Versioning](h
 
 ## English
 
+### 4.2.10 — Novator Edition (patch, 2026-12-02)
+
+**Fixed**
+- **Real-ESRGAN `unknown model dir type` error.** `realesrgan-ncnn-vulkan.exe` requires the `-m` argument to point to the root `models/` directory (whose name ends with `models`), not a subdirectory. Updated `find_realesrgan_model()` to always return the root models directory for `-m` and the relative subdirectory path for `-n` (e.g. `realesr-animevideov3/realesr-animevideov3-x4`). This fixes the `unknown model dir type` (exit code -1) when model weights are stored in subdirectories like `Models/realesr-animevideov3/`.
+
 ### 4.2.9 — Novator Edition (patch, 2026-12-01)
 
 **Fixed**
@@ -130,6 +135,11 @@ All notable changes are documented here. Versions follow [Semantic Versioning](h
 <a id="русский"></a>
 
 ## Русский
+
+### 4.2.10 — Novator Edition (патч, 2026-12-02)
+
+**Исправлено**
+- **Ошибка Real-ESRGAN `unknown model dir type`.** `realesrgan-ncnn-vulkan.exe` требует, чтобы аргумент `-m` указывал на корневой каталог `models/` (имя которого заканчивается на `models`), а не на подкаталог. Функция `find_realesrgan_model()` обновлена: теперь она всегда возвращает корневой каталог models/ для `-m` и относительный путь подкаталога для `-n` (например `realesr-animevideov3/realesr-animevideov3-x4`). Это устраняет ошибку `unknown model dir type` (код выхода -1) при хранении весов в подкаталогах вроде `Models/realesr-animevideov3/`.
 
 ### 4.2.9 — Novator Edition (патч, 2026-12-01)
 

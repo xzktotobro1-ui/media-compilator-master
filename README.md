@@ -3,7 +3,7 @@
 <div align="center">
   <img src="docs/branding/app-icon.png" alt="RTX Media Master" width="180" />
   <h1>RTX Media Master</h1>
-  <h3>v4.2.9 — Novator Edition</h3>
+  <h3>v4.2.10 — Novator Edition</h3>
   <p>
     A local, native-Rust video studio: RIFE 60/120 FPS interpolation, exact-size compression,
     Real-ESRGAN AI upscaling, Whisper.cpp subtitles, timeline trimming and restoration.<br />
@@ -13,9 +13,10 @@
     input frame format. All 7 E2E scenarios pass.
   </p>
   <p>
-    <strong>v4.2.9 patch:</strong> Real-ESRGAN model scale fallback — `realesr-animevideov3` now resolves
-    `realesr-animevideov3-x4.param/.bin` when `x2`/`x3` weights are missing and downscalesto the target
-    resolution in a single FFmpeg pass (`scale=...:flags=lanczos`) instead of reporting `модель ... не найдена`.
+    <strong>v4.2.10 patch:</strong> Real-ESRGAN `-m`/`-n` fix — `find_realesrgan_model()` now always passes the
+    root `models/` directory to `-m` (required by `realesrgan-ncnn-vulkan.exe`) and the relative
+    subdirectory path to `-n` (e.g. `realesr-animevideov3/realesr-animevideov3-x4`), fixing
+    `unknown model dir type` errors.
   </p>
   <p>
     <a href="https://github.com/xzktotobro1-ui/media-compilator-master/releases/latest">Download</a> ·
