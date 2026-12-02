@@ -3414,7 +3414,7 @@ dependencies = [
 
 [[package]]
 name = "rtx-media-master"
-version = "4.2.10"
+version = "4.2.11"
 dependencies = [
  "futures-util",
  "notify",

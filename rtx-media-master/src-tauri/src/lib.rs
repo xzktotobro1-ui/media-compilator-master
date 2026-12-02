@@ -2043,7 +2043,7 @@ async fn upscale_video(app: AppHandle, args: UpscaleArgs) -> Result<(), String> 
         if fps <= 0.0 {
             return Err("не удалось определить FPS исходника".to_string());
         }
-        let (model_dir, model_stem, model_scale) =
+        let (source_model_dir, model_stem, model_scale) =
             find_realesrgan_model(&args.model, args.scale)?;
 
         if model_scale > args.scale {
@@ -2061,14 +2061,41 @@ async fn upscale_video(app: AppHandle, args: UpscaleArgs) -> Result<(), String> 
         if count == 0 {
             return Err("не извлечено ни одного кадра".to_string());
         }
+
+        // realesrgan-ncnn-vulkan.exe requires the -m directory to be named exactly "models" (lowercase).
+        // Create a temp "models" directory and copy the required model files there.
+        let realesrgan_models_dir = work.join("models");
+        std::fs::create_dir_all(&realesrgan_models_dir).map_err(|e| e.to_string())?;
+
+        // Determine if model_stem contains a subdirectory (e.g., "realesr-animevideov3/realesr-animevideov3-x4")
+        // or is flat (e.g., "realesr-animevideov3-x4"). Copy files accordingly.
+        let model_n_arg = if model_stem.contains('/') {
+            // Subdirectory layout: models/<subdir>/<stem>.{param,bin}
+            let parts: Vec<&str> = model_stem.split('/').collect();
+            if parts.len() == 2 {
+                let subdir = parts[0];
+                let stem = parts[1];
+                let target_subdir = realesrgan_models_dir.join(subdir);
+                std::fs::create_dir_all(&target_subdir).map_err(|e| e.to_string())?;
+                std::fs::copy(source_model_dir.join(subdir).join(format!("{stem}.param")), target_subdir.join(format!("{stem}.param"))).map_err(|e| e.to_string())?;
+                std::fs::copy(source_model_dir.join(subdir).join(format!("{stem}.bin")), target_subdir.join(format!("{stem}.bin"))).map_err(|e| e.to_string())?;
+            }
+            model_stem.clone()
+        } else {
+            // Flat layout: models/<stem>.{param,bin}
+            std::fs::copy(source_model_dir.join(format!("{model_stem}.param")), realesrgan_models_dir.join(format!("{model_stem}.param"))).map_err(|e| e.to_string())?;
+            std::fs::copy(source_model_dir.join(format!("{model_stem}.bin")), realesrgan_models_dir.join(format!("{model_stem}.bin"))).map_err(|e| e.to_string())?;
+            model_stem.clone()
+        };
+
         let mut cmd = hidden_command(realesrgan_path());
         cmd.args([
             "-i", &frames.to_string_lossy(),
             "-o", &upscaled.to_string_lossy(),
-            "-n", &model_stem,
+            "-n", &model_n_arg,
             "-s", &model_scale.to_string(),
             "-t", &args.tile.to_string(),
-            "-m", &model_dir.to_string_lossy(),
+            "-m", &realesrgan_models_dir.to_string_lossy(),
             "-f", &args.format,
             "-v",
         ]);
@@ -2738,7 +2765,7 @@ async fn download_model(app: AppHandle, id: String) -> Result<(), String> {
             .find(|e| e.id == id)
             .ok_or("модель не найдена в каталоге")?;
         let client = reqwest::Client::builder()
-            .user_agent("RTX-Media-Master/4.2.10")
+            .user_agent("RTX-Media-Master/4.2.11")
             .build()
             .map_err(|e| e.to_string())?;
         for file in &entry.files {

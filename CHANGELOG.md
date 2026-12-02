@@ -10,6 +10,11 @@ All notable changes are documented here. Versions follow [Semantic Versioning](h
 
 ## English
 
+### 4.2.11 — Novator Edition (patch, 2026-12-03)
+
+**Fixed**
+- **Real-ESRGAN `unknown model dir type` (exit code -1) for all model layouts.** `realesrgan-ncnn-vulkan.exe` strictly requires the `-m` directory to be named `models` (lowercase). The user models folder `%LOCALAPPDATA%\RTX Media Master\Models` uses capital `M`, causing immediate failure. Fixed by staging the required `.param`/`.bin` files into a temporary `models/` directory (lowercase) in `upscale_video()` before invoking the CLI, preserving both flat and subdirectory layouts for the `-n` argument. Verified against the actual binary on disk.
+
 ### 4.2.10 — Novator Edition (patch, 2026-12-02)
 
 **Fixed**
@@ -135,6 +140,11 @@ All notable changes are documented here. Versions follow [Semantic Versioning](h
 <a id="русский"></a>
 
 ## Русский
+
+### 4.2.11 — Novator Edition (патч, 2026-12-03)
+
+**Исправлено**
+- **Ошибка Real-ESRGAN `unknown model dir type` (код выхода -1) для любой структуры моделей.** `realesrgan-ncnn-vulkan.exe` строго требует, чтобы каталог `-m` назывался `models` (строго в нижнем регистре). Пользовательская папка `%LOCALAPPDATA%\RTX Media Master\Models` использует заглавную `M`, что вызывает немедленный сбой. Исправлено путём размещения нужных `.param`/`.bin` во временном каталоге `models/` (нижний регистр) внутри `upscale_video()` перед вызовом CLI, с сохранением как плоской, так и подкаталоговой структуры для аргумента `-n`. Проверено на реальном бинарнике.
 
 ### 4.2.10 — Novator Edition (патч, 2026-12-02)
 

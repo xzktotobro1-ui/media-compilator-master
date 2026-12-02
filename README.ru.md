@@ -3,7 +3,7 @@
 <div align="center">
   <img src="docs/branding/app-icon.png" alt="RTX Media Master" width="180" />
   <h1>RTX Media Master</h1>
-  <h3>v4.2.10 — Novator Edition</h3>
+  <h3>v4.2.11 — Novator Edition</h3>
   <p>
     Локальная студия видео на нативном Rust: интерполяция RIFE 60/120 FPS, сжатие под точный размер,
     AI-апскейл Real-ESRGAN, субтитры Whisper.cpp, монтажная обрезка и реставрация.<br />
@@ -13,10 +13,10 @@
     входных кадров. Все 7 E2E-сценариев пройдены.
   </p>
   <p>
-    <strong>v4.2.10 патч:</strong> исправление Real-ESRGAN `-m`/`-n` — `find_realesrgan_model()` теперь всегда
-    передаёт корневой каталог `models/` в `-m` (требуется `realesrgan-ncnn-vulkan.exe`) и относительный
-    путь подкаталога в `-n` (например `realesr-animevideov3/realesr-animevideov3-x4`), устраняя
-    ошибку `unknown model dir type`.
+    <strong>v4.2.11 патч:</strong> исправление каталога Real-ESRGAN `-m` — `upscale_video()` теперь
+    размещает веса модели во временном каталоге `models/` (строго в нижнем регистре, как требует
+    `realesrgan-ncnn-vulkan.exe`) и передаёт правильный плоский или подкаталогический аргумент `-n`,
+    устраняя ошибку `unknown model dir type` (код выхода -1) для любой структуры моделей.
   </p>
   <p>
     <a href="https://github.com/xzktotobro1-ui/media-compilator-master/releases/latest">Скачать</a> ·
