@@ -2088,7 +2088,11 @@ async fn upscale_video(app: AppHandle, args: UpscaleArgs) -> Result<(), String> 
             model_stem.clone()
         };
 
-        let mut cmd = hidden_command(realesrgan_path());
+        // realesrgan-ncnn-vulkan.exe использует Vulkan и может падать с 0xC0000005
+        // при запуске через hidden_command (CREATE_NO_WINDOW). Запускаем без флага
+        // скрытого окна и с текущей рабочей директорией в temp-папке задачи.
+        let mut cmd = Command::new(realesrgan_path());
+        cmd.current_dir(&work);
         cmd.args([
             "-i", &frames.to_string_lossy(),
             "-o", &upscaled.to_string_lossy(),
@@ -2765,7 +2769,7 @@ async fn download_model(app: AppHandle, id: String) -> Result<(), String> {
             .find(|e| e.id == id)
             .ok_or("модель не найдена в каталоге")?;
         let client = reqwest::Client::builder()
-            .user_agent("RTX-Media-Master/4.2.11")
+            .user_agent("RTX-Media-Master/4.2.12")
             .build()
             .map_err(|e| e.to_string())?;
         for file in &entry.files {

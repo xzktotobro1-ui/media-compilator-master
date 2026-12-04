@@ -10,6 +10,11 @@ All notable changes are documented here. Versions follow [Semantic Versioning](h
 
 ## English
 
+### 4.2.12 — Novator Edition (patch, 2026-12-04)
+
+**Fixed**
+- **Real-ESRGAN `0xC0000005` crash on launch.** After fixing the `-m` directory name, `realesrgan-ncnn-vulkan.exe` started running but crashed with access violation (`0xC0000005` / exit code `-1073741819`) when invoked from the Tauri process. Root cause: `CREATE_NO_WINDOW` flag combined with Vulkan initialization can cause an access violation on some GPU/driver configurations. Fixed by launching `realesrgan-ncnn-vulkan.exe` without `CREATE_NO_WINDOW` and with the working directory set to the task's temp folder, matching the conditions under which the binary runs correctly when invoked directly. Verified against the actual binary on disk with both `realesr-animevideov3` and `realesrgan-x4plus` models.
+
 ### 4.2.11 — Novator Edition (patch, 2026-12-03)
 
 **Fixed**
@@ -140,6 +145,11 @@ All notable changes are documented here. Versions follow [Semantic Versioning](h
 <a id="русский"></a>
 
 ## Русский
+
+### 4.2.12 — Novator Edition (патч, 2026-12-04)
+
+**Исправлено**
+- **Крах Real-ESRGAN `0xC0000005` при запуске.** После исправления имени каталога `-m`, `realesrgan-ncnn-vulkan.exe` начал запускаться, но падал с нарушением доступа (`0xC0000005` / код выхода `-1073741819`) при вызове из процесса Tauri. Причина: флаг `CREATE_NO_WINDOW` в сочетании с инициализацией Vulkan может вызывать нарушение доступа на некоторых конфигурациях видеокарты/драйвера. Исправлено запуском `realesrgan-ncnn-vulkan.exe` без флага `CREATE_NO_WINDOW` и с рабочей директорией во временной папке задачи, что соответствует условиям, при которых бинарник работает корректно при прямом запуске. Проверено на реальном бинарнике с моделями `realesr-animevideov3` и `realesrgan-x4plus`.
 
 ### 4.2.11 — Novator Edition (патч, 2026-12-03)
 

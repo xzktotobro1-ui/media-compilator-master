@@ -3,7 +3,7 @@
 <div align="center">
   <img src="docs/branding/app-icon.png" alt="RTX Media Master" width="180" />
   <h1>RTX Media Master</h1>
-  <h3>v4.2.11 — Novator Edition</h3>
+  <h3>v4.2.12 — Novator Edition</h3>
   <p>
     Локальная студия видео на нативном Rust: интерполяция RIFE 60/120 FPS, сжатие под точный размер,
     AI-апскейл Real-ESRGAN, субтитры Whisper.cpp, монтажная обрезка и реставрация.<br />
@@ -17,6 +17,13 @@
     размещает веса модели во временном каталоге `models/` (строго в нижнем регистре, как требует
     `realesrgan-ncnn-vulkan.exe`) и передаёт правильный плоский или подкаталогический аргумент `-n`,
     устраняя ошибку `unknown model dir type` (код выхода -1) для любой структуры моделей.
+  </p>
+  <p>
+    <strong>v4.2.12 патч:</strong> исправлен сбой Real-ESRGAN `0xC0000005` при запуске —
+    `realesrgan-ncnn-vulkan.exe` теперь запускается без флага `CREATE_NO_WINDOW` (инициализация
+    Vulkan может вызвать нарушение доступа при скрытом окне на некоторых конфигурациях GPU/драйвера)
+    и работает из временной папки задачи, что соответствует условиям корректной работы при прямом
+    запуске бинарника.
   </p>
   <p>
     <a href="https://github.com/xzktotobro1-ui/media-compilator-master/releases/latest">Скачать</a> ·

@@ -3,7 +3,7 @@
 <div align="center">
   <img src="docs/branding/app-icon.png" alt="RTX Media Master" width="180" />
   <h1>RTX Media Master</h1>
-  <h3>v4.2.11 — Novator Edition</h3>
+  <h3>v4.2.12 — Novator Edition</h3>
   <p>
     A local, native-Rust video studio: RIFE 60/120 FPS interpolation, exact-size compression,
     Real-ESRGAN AI upscaling, Whisper.cpp subtitles, timeline trimming and restoration.<br />
@@ -17,6 +17,12 @@
     weights into a temporary `models/` directory (lowercase, as required by `realesrgan-ncnn-vulkan.exe`)
     and passes the correct flat or subdirectory `-n` argument, fixing `unknown model dir type`
     (exit code -1) for all model layouts.
+  </p>
+  <p>
+    <strong>v4.2.12 patch:</strong> Real-ESRGAN `0xC0000005` crash fix — `realesrgan-ncnn-vulkan.exe` now
+    launches without `CREATE_NO_WINDOW` (Vulkan initialization can access-violate with hidden window
+    on some GPU/driver configs) and runs from the task temp directory, matching the conditions under
+    which the binary works when invoked directly.
   </p>
   <p>
     <a href="https://github.com/xzktotobro1-ui/media-compilator-master/releases/latest">Download</a> ·
